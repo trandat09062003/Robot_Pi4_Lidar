@@ -1,0 +1,88 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="omni_robot">
+
+  <!-- Kích thước khung nhôm 2020: 0.60 x 0.60 x 0.80 m -->
+  <xacro:property name="chassis_len" value="0.60"/>
+  <xacro:property name="chassis_wid" value="0.60"/>
+  <xacro:property name="chassis_hei" value="0.12"/>
+  <xacro:property name="wheel_radius" value="0.05"/>
+  <xacro:property name="wheel_width" value="0.04"/>
+
+  <material name="aluminum"><color rgba="0.75 0.75 0.78 1.0"/></material>
+  <material name="dark_blue"><color rgba="0.1 0.3 0.8 1.0"/></material>
+  <material name="black"><color rgba="0.15 0.15 0.15 1.0"/></material>
+  <material name="orange"><color rgba="0.9 0.4 0.1 1.0"/></material>
+
+  <!-- Base Footprint (mặt đất) -->
+  <link name="base_footprint"/>
+
+  <joint name="base_footprint_to_base_link" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Thân robot -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 ${chassis_hei/2}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${chassis_len} ${chassis_wid} ${chassis_hei}"/>
+      </geometry>
+      <material name="aluminum"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${chassis_hei/2}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${chassis_len} ${chassis_wid} ${chassis_hei}"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Cảm biến LiDAR YDLIDAR X4 (điều chỉnh xyz theo vị trí lắp thực tế trên khung) -->
+  <link name="laser_frame">
+    <visual>
+      <geometry>
+        <cylinder radius="0.038" length="0.045"/>
+      </geometry>
+      <material name="dark_blue"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_laser" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_frame"/>
+    <!-- Ví dụ đặt phía trước tâm 0.18m, cao 0.20m so với base_link -->
+    <origin xyz="0.18 0.0 0.20" rpy="0 0 0"/>
+  </joint>
+
+  <!-- IMU MPU6050 -->
+  <link name="imu_link">
+    <visual>
+      <geometry><box size="0.02 0.02 0.005"/></geometry>
+      <material name="orange"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_imu" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0.0 0.0 0.08" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Camera nhiệt AMG8833 -->
+  <link name="thermal_link">
+    <visual>
+      <geometry><box size="0.025 0.025 0.01"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_thermal" type="fixed">
+    <parent link="base_link"/>
+    <child link="thermal_link"/>
+    <origin xyz="0.28 0.0 0.35" rpy="0 0 0"/>
+  </joint>
+
+</robot>
+

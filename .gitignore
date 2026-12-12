@@ -1,0 +1,32 @@
+# ROS 2 build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+**/build/
+**/install/
+**/log/
+
+# PlatformIO / Arduino
+firmware/**/.pio/
+firmware/**/.vscode/.browse.c_cpp.db*
+*.elf
+*.bin
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+~$*
+*.swp
+.vscode/
+.idea/
+
+# Saved maps (keep directory, ignore large generated files if desired)
+# ros2_ws/src/omni_robot/maps/*.pgm
+

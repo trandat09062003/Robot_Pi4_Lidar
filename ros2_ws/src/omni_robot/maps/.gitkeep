@@ -1,0 +1,3 @@
+# Thư mục lưu bản đồ sau khi chạy SLAM:
+# ros2 run nav2_map_server map_saver_cli -f ~/Robot_Pi4_Lidar/ros2_ws/src/omni_robot/maps/my_map
+
