@@ -17,7 +17,7 @@ sudo apt update && sudo apt upgrade -y
 sudo apt install -y \
     software-properties-common curl gnupg lsb-release \
     git cmake pkg-config swig build-essential \
-    python3-pip python3-serial i2c-tools net-tools
+    python3-pip python3-serial i2c-tools net-tools avahi-daemon
 
 echo "=========================================="
 echo " 2. Cai dat ROS 2 Humble (Ubuntu 22.04)"

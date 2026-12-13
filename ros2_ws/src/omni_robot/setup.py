@@ -27,6 +27,7 @@ setup(
             'esp32_bridge = omni_robot.esp32_bridge_node:main',
             'line_follower = omni_robot.line_follower_node:main',
             'mqtt_telemetry = omni_robot.mqtt_telemetry_node:main',
+            'web_dashboard = omni_robot.web_dashboard_node:main',
         ],
     },
 )

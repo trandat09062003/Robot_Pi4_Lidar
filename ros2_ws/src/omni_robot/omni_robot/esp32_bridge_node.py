@@ -1,4 +1,5 @@
 import math
+import socket
 import threading
 import time
 
@@ -9,7 +10,7 @@ import serial
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Image
-from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32, String
 from tf2_ros import TransformBroadcaster
 
 
@@ -17,6 +18,11 @@ class Esp32BridgeNode(Node):
     def __init__(self):
         super().__init__('esp32_bridge')
 
+        # 'auto': ưu tiên USB vật lý (/dev/esp32) nếu có, không có hoặc rút dây -> tự chuyển sang Wi-Fi/IP
+        # 'serial': chỉ dùng USB | 'wifi': chỉ dùng Wi-Fi/IP
+        self.declare_parameter('transport', 'auto')
+        self.declare_parameter('esp32_host', 'robotlidar.local')
+        self.declare_parameter('esp32_port', 8888)
         self.declare_parameter('serial_port', '/dev/esp32')
         self.declare_parameter('baudrate', 115200)
         self.declare_parameter('odom_frame', 'odom')
@@ -26,6 +32,11 @@ class Esp32BridgeNode(Node):
         self.declare_parameter('use_imu_yaw', False)
         self.declare_parameter('cmd_rate_hz', 25.0)
 
+        self.transport = str(self.get_parameter('transport').value).strip().lower()
+        if self.transport not in ('auto', 'serial', 'wifi'):
+            self.transport = 'auto'
+        self.esp32_host = str(self.get_parameter('esp32_host').value).strip()
+        self.esp32_port = int(self.get_parameter('esp32_port').value)
         self.port_name = self.get_parameter('serial_port').value
         self.baudrate = int(self.get_parameter('baudrate').value)
         self.odom_frame = self.get_parameter('odom_frame').value
@@ -43,6 +54,7 @@ class Esp32BridgeNode(Node):
         self.temp_raw_pub = self.create_publisher(Float32MultiArray, 'thermal/raw', 10)
         self.temp_img_pub = self.create_publisher(Image, 'thermal/image', 10)
         self.alarm_state_pub = self.create_publisher(Bool, 'alarm_state', 10)
+        self.link_pub = self.create_publisher(String, 'esp32_transport', 10)
 
         self.tf_broadcaster = TransformBroadcaster(self)
 
@@ -61,16 +73,129 @@ class Esp32BridgeNode(Node):
         self.target_wz = 0.0
         self.last_cmd_time = time.monotonic()
 
-        # Serial connection
+        # Transport state
         self.ser = None
         self.ser_lock = threading.Lock()
+        self.parse_lock = threading.Lock()
+        self.udp_sock = None
+        self.esp32_ip = None
+        self.last_resolve_time = 0.0
+        self.last_serial_rx = 0.0
+        self.last_udp_rx = 0.0
+        self.active_link = 'disconnected'
         self.running = True
 
-        self.reader_thread = threading.Thread(target=self._serial_loop, daemon=True)
-        self.reader_thread.start()
+        use_serial = self.transport in ('auto', 'serial')
+        use_wifi = self.transport in ('auto', 'wifi')
+
+        if use_wifi:
+            self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp_sock.settimeout(0.5)
+            self.udp_thread = threading.Thread(target=self._udp_loop, daemon=True)
+            self.udp_thread.start()
+
+        if use_serial:
+            self.serial_thread = threading.Thread(target=self._serial_loop, daemon=True)
+            self.serial_thread.start()
+
+        self.get_logger().info(
+            f'ESP32 Bridge started (mode={self.transport}, usb={self.port_name}, wifi={self.esp32_host}:{self.esp32_port})'
+        )
 
         self.cmd_timer = self.create_timer(1.0 / cmd_rate, self._send_cmd_timer)
-        self.get_logger().info(f'ESP32 Bridge started (port={self.port_name}, baud={self.baudrate})')
+        self.status_timer = self.create_timer(0.5, self._publish_link_status)
+
+    def _is_serial_ready(self) -> bool:
+        with self.ser_lock:
+            ser_open = self.ser is not None and self.ser.is_open
+        if not ser_open:
+            return False
+        # Trong chế độ auto, ưu tiên USB ngay khi cổng đã mở và chưa bị timeout mất dữ liệu > 1.5s
+        if self.last_serial_rx == 0.0:
+            return True
+        return (time.monotonic() - self.last_serial_rx) < 1.5
+
+    def _select_active_link(self) -> str:
+        now = time.monotonic()
+        if self.transport == 'serial':
+            return 'serial' if (now - self.last_serial_rx) < 2.0 else 'disconnected'
+        if self.transport == 'wifi':
+            return 'wifi' if (now - self.last_udp_rx) < 2.0 else 'disconnected'
+
+        # Chế độ 'auto': Ưu tiên kết nối vật lý USB nếu có, mất USB -> chuyển sang Wi-Fi IP
+        if self._is_serial_ready():
+            new_link = 'serial'
+        elif (now - self.last_udp_rx) < 2.0 or self.esp32_ip is not None:
+            new_link = 'wifi'
+        else:
+            new_link = 'disconnected'
+
+        if new_link != self.active_link:
+            if new_link == 'serial':
+                self.get_logger().info(f'Đang ưu tiên kết nối vật lý USB ({self.port_name})')
+            elif new_link == 'wifi':
+                self.get_logger().info(f'Không thấy USB -> Chuyển sang kết nối Wi-Fi IP ({self.esp32_host})')
+            else:
+                self.get_logger().warn('Chưa kết nối được ESP32 qua cả USB lẫn Wi-Fi IP')
+            self.active_link = new_link
+        return new_link
+
+    def _publish_link_status(self):
+        link = self._select_active_link()
+        if self.transport == 'serial':
+            self.active_link = link
+        elif self.transport == 'wifi':
+            self.active_link = link
+        self.link_pub.publish(String(data=link))
+
+    def _resolve_esp32_ip(self):
+        now = time.monotonic()
+        if self.esp32_ip is not None and (now - self.last_udp_rx) < 5.0:
+            return self.esp32_ip
+        if (now - self.last_resolve_time) < 3.0 and self.esp32_ip is None:
+            return None
+        if (now - self.last_resolve_time) < 5.0 and self.esp32_ip is not None:
+            return self.esp32_ip
+
+        self.last_resolve_time = now
+        try:
+            ip = socket.gethostbyname(self.esp32_host)
+            if ip != self.esp32_ip:
+                self.get_logger().info(f'Resolved ESP32 {self.esp32_host} -> {ip}:{self.esp32_port}')
+            self.esp32_ip = ip
+        except socket.gaierror as e:
+            self.get_logger().warn(
+                f'Chưa phân giải được IP ESP32 ({self.esp32_host}): {e}',
+                throttle_duration_sec=8.0,
+            )
+        return self.esp32_ip
+
+    def _udp_loop(self):
+        while self.running and rclpy.ok():
+            try:
+                data, addr = self.udp_sock.recvfrom(2048)
+                if not data:
+                    continue
+                first_udp = (self.last_udp_rx == 0.0)
+                self.last_udp_rx = time.monotonic()
+                if first_udp:
+                    self.get_logger().info(f'Nhận được gói Wi-Fi IP từ ESP32 ({addr[0]}:{addr[1]})')
+
+                # Trong chế độ auto: nếu USB đang hoạt động thì bỏ qua gói UDP để tránh cộng odom 2 lần
+                if self.transport == 'auto' and self._is_serial_ready() and (time.monotonic() - self.last_serial_rx) < 1.5:
+                    continue
+
+                text = data.decode('utf-8', errors='ignore')
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line:
+                        self._parse_line(line)
+            except socket.timeout:
+                continue
+            except OSError as e:
+                if self.running:
+                    self.get_logger().warn(f'UDP receive error: {e}', throttle_duration_sec=5.0)
+                time.sleep(0.5)
 
     def _connect_serial(self):
         while self.running and rclpy.ok():
@@ -80,10 +205,12 @@ class Esp32BridgeNode(Node):
                 ser.reset_input_buffer()
                 with self.ser_lock:
                     self.ser = ser
-                self.get_logger().info(f'Connected to ESP32 on {self.port_name}')
+                self.last_serial_rx = time.monotonic()
+                self.get_logger().info(f'Đã kết nối vật lý USB tới ESP32 ({self.port_name})')
                 return
             except serial.SerialException as e:
-                self.get_logger().warn(f'Waiting for ESP32 ({self.port_name}): {e}', throttle_duration_sec=5.0)
+                if self.transport == 'serial':
+                    self.get_logger().warn(f'Đang chờ USB ESP32 ({self.port_name}): {e}', throttle_duration_sec=5.0)
                 time.sleep(2.0)
 
     def _serial_loop(self):
@@ -94,9 +221,10 @@ class Esp32BridgeNode(Node):
             try:
                 line = self.ser.readline().decode('utf-8', errors='ignore').strip()
                 if line:
+                    self.last_serial_rx = time.monotonic()
                     self._parse_line(line)
             except (serial.SerialException, OSError) as e:
-                self.get_logger().error(f'Serial error: {e}. Reconnecting...')
+                self.get_logger().warn(f'Mất kết nối USB ({e}) -> chuyển dự phòng Wi-Fi IP nếu có')
                 with self.ser_lock:
                     if self.ser:
                         try:
@@ -104,15 +232,31 @@ class Esp32BridgeNode(Node):
                         except Exception:
                             pass
                         self.ser = None
+                self.last_serial_rx = 0.0
                 time.sleep(1.0)
 
-    def _send_serial(self, msg: str):
-        with self.ser_lock:
-            if self.ser and self.ser.is_open:
+    def _send_transport(self, msg: str):
+        payload = (msg + '\n').encode('utf-8')
+        sent_serial = False
+
+        # Ưu tiên gửi qua USB vật lý nếu cổng mở và đang nhận dữ liệu ổn định
+        if self.transport == 'serial' or (self.transport == 'auto' and self._is_serial_ready()):
+            with self.ser_lock:
+                if self.ser and self.ser.is_open:
+                    try:
+                        self.ser.write(payload)
+                        sent_serial = True
+                    except (serial.SerialException, OSError):
+                        pass
+
+        # Nếu là mode 'wifi' hoặc mode 'auto' khi KHÔNG có USB -> gửi qua Wi-Fi IP (UDP)
+        if self.transport == 'wifi' or (self.transport == 'auto' and not sent_serial):
+            ip = self._resolve_esp32_ip()
+            if ip and self.udp_sock:
                 try:
-                    self.ser.write((msg + '\n').encode('utf-8'))
-                except (serial.SerialException, OSError):
-                    pass
+                    self.udp_sock.sendto(payload, (ip, self.esp32_port))
+                except OSError as e:
+                    self.get_logger().warn(f'UDP send error ({ip}): {e}', throttle_duration_sec=5.0)
 
     def cmd_vel_cb(self, msg: Twist):
         self.target_vx = float(msg.linear.x)
@@ -121,130 +265,135 @@ class Esp32BridgeNode(Node):
         self.last_cmd_time = time.monotonic()
 
     def alarm_cb(self, msg: Bool):
-        self._send_serial(f'RLY,{1 if msg.data else 0}')
+        self._send_transport(f'RLY,{1 if msg.data else 0}')
 
     def _send_cmd_timer(self):
-        # Watchdog phía Pi: nếu quá 0.5s không có cmd_vel mới -> gửi 0
+        # Watchdog phía Pi: nếu quá 0.5s không có cmd_vel mới -> gửi 0 (vẫn giữ nhịp heartbeat)
         if time.monotonic() - self.last_cmd_time > 0.5:
             vx, vy, wz = 0.0, 0.0, 0.0
         else:
             vx, vy, wz = self.target_vx, self.target_vy, self.target_wz
-        self._send_serial(f'CMD,{vx:.3f},{vy:.3f},{wz:.3f}')
+        self._send_transport(f'CMD,{vx:.3f},{vy:.3f},{wz:.3f}')
 
     def _parse_line(self, line: str):
-        if line.startswith('TEL,'):
-            parts = line[4:].split(',')
-            if len(parts) < 14:
-                return
-            try:
-                vx = float(parts[0])
-                vy = float(parts[1])
-                wz = float(parts[2])
-                ax = float(parts[3])
-                ay = float(parts[4])
-                az = float(parts[5])
-                gx = float(parts[6])
-                gy = float(parts[7])
-                gz = float(parts[8])
-                line_mask = int(parts[9])
-                tmax = float(parts[10])
-                # tavg = float(parts[11])
-                relay_on = int(parts[12]) != 0 if len(parts) == 13 else int(parts[13]) != 0
-            except ValueError:
-                return
+        with self.parse_lock:
+            if line.startswith('TEL,'):
+                parts = line[4:].split(',')
+                if len(parts) < 13:
+                    return
+                try:
+                    vx = float(parts[0])
+                    vy = float(parts[1])
+                    wz = float(parts[2])
+                    ax = float(parts[3])
+                    ay = float(parts[4])
+                    az = float(parts[5])
+                    gx = float(parts[6])
+                    gy = float(parts[7])
+                    gz = float(parts[8])
+                    line_mask = int(parts[9])
+                    tmax = float(parts[10])
+                    # tavg = float(parts[11])
+                    relay_on = int(parts[12]) != 0
+                except ValueError:
+                    return
 
-            now_mono = time.monotonic()
-            dt = now_mono - self.last_tel_time
-            self.last_tel_time = now_mono
-            if dt <= 0.0 or dt > 0.5:
-                dt = 0.05
+                now_mono = time.monotonic()
+                dt = now_mono - self.last_tel_time
+                self.last_tel_time = now_mono
+                if dt <= 0.0 or dt > 0.5:
+                    dt = 0.05
 
-            yaw_rate = gz if self.use_imu_yaw else wz
-            self.theta += yaw_rate * dt
-            self.theta = math.atan2(math.sin(self.theta), math.cos(self.theta))
-            self.x += (vx * math.cos(self.theta) - vy * math.sin(self.theta)) * dt
-            self.y += (vx * math.sin(self.theta) + vy * math.cos(self.theta)) * dt
+                yaw_rate = gz if self.use_imu_yaw else wz
+                self.theta += yaw_rate * dt
+                self.theta = math.atan2(math.sin(self.theta), math.cos(self.theta))
+                self.x += (vx * math.cos(self.theta) - vy * math.sin(self.theta)) * dt
+                self.y += (vx * math.sin(self.theta) + vy * math.cos(self.theta)) * dt
 
-            stamp = self.get_clock().now().to_msg()
-            qz = math.sin(self.theta / 2.0)
-            qw = math.cos(self.theta / 2.0)
+                stamp = self.get_clock().now().to_msg()
+                qz = math.sin(self.theta / 2.0)
+                qw = math.cos(self.theta / 2.0)
 
-            # 1. Publish TF odom -> base_footprint
-            if self.publish_tf:
-                t = TransformStamped()
-                t.header.stamp = stamp
-                t.header.frame_id = self.odom_frame
-                t.child_frame_id = self.base_frame
-                t.transform.translation.x = self.x
-                t.transform.translation.y = self.y
-                t.transform.translation.z = 0.0
-                t.transform.rotation.z = qz
-                t.transform.rotation.w = qw
-                self.tf_broadcaster.sendTransform(t)
+                # 1. Publish TF odom -> base_footprint
+                if self.publish_tf:
+                    t = TransformStamped()
+                    t.header.stamp = stamp
+                    t.header.frame_id = self.odom_frame
+                    t.child_frame_id = self.base_frame
+                    t.transform.translation.x = self.x
+                    t.transform.translation.y = self.y
+                    t.transform.translation.z = 0.0
+                    t.transform.rotation.z = qz
+                    t.transform.rotation.w = qw
+                    self.tf_broadcaster.sendTransform(t)
 
-            # 2. Publish Odometry
-            odom = Odometry()
-            odom.header.stamp = stamp
-            odom.header.frame_id = self.odom_frame
-            odom.child_frame_id = self.base_frame
-            odom.pose.pose.position.x = self.x
-            odom.pose.pose.position.y = self.y
-            odom.pose.pose.orientation.z = qz
-            odom.pose.pose.orientation.w = qw
-            odom.twist.twist.linear.x = vx
-            odom.twist.twist.linear.y = vy
-            odom.twist.twist.angular.z = yaw_rate
-            self.odom_pub.publish(odom)
+                # 2. Publish Odometry
+                odom = Odometry()
+                odom.header.stamp = stamp
+                odom.header.frame_id = self.odom_frame
+                odom.child_frame_id = self.base_frame
+                odom.pose.pose.position.x = self.x
+                odom.pose.pose.position.y = self.y
+                odom.pose.pose.orientation.z = qz
+                odom.pose.pose.orientation.w = qw
+                odom.twist.twist.linear.x = vx
+                odom.twist.twist.linear.y = vy
+                odom.twist.twist.angular.z = yaw_rate
+                self.odom_pub.publish(odom)
 
-            # 3. Publish IMU
-            imu_msg = Imu()
-            imu_msg.header.stamp = stamp
-            imu_msg.header.frame_id = self.imu_frame
-            imu_msg.linear_acceleration.x = ax
-            imu_msg.linear_acceleration.y = ay
-            imu_msg.linear_acceleration.z = az
-            imu_msg.angular_velocity.x = gx
-            imu_msg.angular_velocity.y = gy
-            imu_msg.angular_velocity.z = gz
-            imu_msg.orientation_covariance[0] = -1.0  # Chưa tính orientation trên MPU6050
-            self.imu_pub.publish(imu_msg)
+                # 3. Publish IMU
+                imu_msg = Imu()
+                imu_msg.header.stamp = stamp
+                imu_msg.header.frame_id = self.imu_frame
+                imu_msg.linear_acceleration.x = ax
+                imu_msg.linear_acceleration.y = ay
+                imu_msg.linear_acceleration.z = az
+                imu_msg.angular_velocity.x = gx
+                imu_msg.angular_velocity.y = gy
+                imu_msg.angular_velocity.z = gz
+                imu_msg.orientation_covariance[0] = -1.0
+                self.imu_pub.publish(imu_msg)
 
-            # 4. Publish Line, Max Temp, Alarm state
-            self.line_pub.publish(Int32(data=line_mask))
-            self.temp_max_pub.publish(Float32(data=tmax))
-            self.alarm_state_pub.publish(Bool(data=relay_on))
+                # 4. Publish Line, Max Temp, Alarm state
+                self.line_pub.publish(Int32(data=line_mask))
+                self.temp_max_pub.publish(Float32(data=tmax))
+                self.alarm_state_pub.publish(Bool(data=relay_on))
 
-        elif line.startswith('THM,'):
-            parts = line[4:].split(',')
-            if len(parts) != 64:
-                return
-            try:
-                pixels = [float(p) for p in parts]
-            except ValueError:
-                return
+            elif line.startswith('THM,'):
+                parts = line[4:].split(',')
+                if len(parts) != 64:
+                    return
+                try:
+                    pixels = [float(p) for p in parts]
+                except ValueError:
+                    return
 
-            arr = Float32MultiArray()
-            arr.data = pixels
-            self.temp_raw_pub.publish(arr)
+                arr = Float32MultiArray()
+                arr.data = pixels
+                self.temp_raw_pub.publish(arr)
 
-            # Chuyển sang ảnh 8x8 mono8 (20°C..60°C -> 0..255) để xem trực tiếp trên RViz2
-            img = Image()
-            img.header.stamp = self.get_clock().now().to_msg()
-            img.header.frame_id = 'thermal_link'
-            img.height = 8
-            img.width = 8
-            img.encoding = 'mono8'
-            img.is_bigendian = 0
-            img.step = 8
-            img.data = [max(0, min(255, int((t - 20.0) / 40.0 * 255.0))) for t in pixels]
-            self.temp_img_pub.publish(img)
+                img = Image()
+                img.header.stamp = self.get_clock().now().to_msg()
+                img.header.frame_id = 'thermal_link'
+                img.height = 8
+                img.width = 8
+                img.encoding = 'mono8'
+                img.is_bigendian = 0
+                img.step = 8
+                img.data = [max(0, min(255, int((t - 20.0) / 40.0 * 255.0))) for t in pixels]
+                self.temp_img_pub.publish(img)
 
     def destroy_node(self):
         self.running = False
-        self._send_serial('CMD,0.0,0.0,0.0')
+        self._send_transport('CMD,0.0,0.0,0.0')
         with self.ser_lock:
             if self.ser and self.ser.is_open:
                 self.ser.close()
+        if self.udp_sock:
+            try:
+                self.udp_sock.close()
+            except Exception:
+                pass
         super().destroy_node()
 
 
@@ -262,4 +411,3 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
-

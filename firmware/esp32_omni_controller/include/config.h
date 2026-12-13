@@ -5,12 +5,27 @@
 // CẤU HÌNH PHẦN CỨNG ROBOT OMNI 4 BÁNH - ESP32 DEVKIT V1 (30 PIN)
 // ============================================================================
 
-// --- Giao tiếp Serial với Raspberry Pi 4 ---
+// --- Giao tiếp Serial (USB) với Raspberry Pi 4 ---
 #define SERIAL_BAUDRATE     115200
-#define CMD_TIMEOUT_MS      500     // Dừng động cơ nếu mất tín hiệu từ Pi > 500ms
+#define CMD_TIMEOUT_MS      500     // Dừng động cơ nếu mất tín hiệu từ Pi/Web > 500ms
 #define CTRL_LOOP_MS        20      // Chu kỳ PID điều khiển động cơ: 50 Hz (20ms)
 #define TELEMETRY_MS        50      // Chu kỳ gửi Telemetry lên Pi: 20 Hz (50ms)
 #define THERMAL_SEND_MS     200     // Chu kỳ gửi ma trận nhiệt 8x8: 5 Hz (200ms)
+
+// --- Giao tiếp Không dây Wi-Fi / IP & WebServer trên ESP32 ---
+// Hỗ trợ tự động chọn 1 trong 2 mạng Wi-Fi có sóng (ưu tiên mạng khả dụng)
+#define WIFI_ENABLED        true
+#define WIFI_SSID           "VIETSET_TECH"
+#define WIFI_PASS           "vs68686868"
+#define WIFI_SSID_2         "Nha Tro 5"
+#define WIFI_PASS_2         "1234567890"
+#define WIFI_USE_STATIC_IP  false   // false: ESP32 tự lấy IP từ router + phát tên robotlidar.local
+#define ESP32_STATIC_IP     192, 168, 1, 88
+#define ESP32_GATEWAY       192, 168, 1, 1
+#define ESP32_SUBNET        255, 255, 255, 0
+#define ESP32_MDNS_NAME     "robotlidar"  // Truy cập trực tiếp bằng http://robotlidar.local
+#define ESP32_UDP_PORT      8888          // Cổng UDP trao đổi CMD/TEL/THM với Pi 4
+#define ESP32_HTTP_PORT     80            // Cổng WebServer điều khiển trực tiếp qua IP ESP32
 
 // --- Thông số cơ khí Robot Omni 4 bánh (đơn vị: mét) ---
 // Khung nhôm 2020 kích thước 60x60x80cm -> điều chỉnh đúng khoảng cách thực tế tâm bánh xe

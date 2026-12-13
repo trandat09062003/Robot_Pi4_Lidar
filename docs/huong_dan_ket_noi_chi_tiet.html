@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hướng Dẫn Đấu Nối Từng Dây — Robot Omni 4 Bánh (Pi 4 + ESP32 + YDLIDAR X4)</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #162033;
+      --panel-2: #101827;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --blue: #38bdf8;
+      --green: #22c55e;
+      --yellow: #facc15;
+      --orange: #fb923c;
+      --red: #f87171;
+      --purple: #c084fc;
+      --pink: #f472b6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    header {
+      background: linear-gradient(135deg, #090f1d 0%, #172554 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 18px 24px;
+    }
+    .header-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 1.35rem; color: #f8fafc; }
+    .subtitle { margin: 4px 0 0; font-size: 0.9rem; color: #cbd5e1; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--blue);
+    }
+    .container { max-width: 1260px; margin: 0 auto; padding: 18px 24px 52px; }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+    .tab-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 10px 15px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: var(--blue); }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--blue);
+      border-color: var(--blue);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1.1rem;
+      color: #f8fafc;
+    }
+    .card h3 {
+      margin: 14px 0 8px;
+      font-size: 0.97rem;
+      color: var(--blue);
+    }
+    .step-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .step-title {
+      font-weight: 700;
+      color: var(--yellow);
+      margin-bottom: 6px;
+      font-size: 0.98rem;
+    }
+    .alert {
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+      font-size: 0.9rem;
+      border-left: 4px solid;
+    }
+    .alert-warn { background: rgba(250, 204, 21, 0.1); border-color: var(--yellow); color: #fef08a; }
+    .alert-danger { background: rgba(248, 113, 113, 0.12); border-color: var(--red); color: #fecaca; }
+    .alert-info { background: rgba(56, 189, 248, 0.1); border-color: var(--blue); color: #bae6fd; }
+    .alert-ok { background: rgba(34, 197, 94, 0.1); border-color: var(--green); color: #bbf7d0; }
+
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+      background: #070c17;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin: 10px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 8px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--panel-2); color: #f8fafc; }
+    tr:nth-child(even) td { background: rgba(15, 23, 42, 0.35); }
+
+    code {
+      font-family: Consolas, "Fira Code", monospace;
+      background: #070c17;
+      color: #7dd3fc;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.84rem;
+    }
+    pre {
+      background: #070c17;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-family: Consolas, "Fira Code", monospace;
+      font-size: 0.85rem;
+      color: #e2e8f0;
+      margin: 8px 0;
+    }
+    .search-box {
+      width: 100%;
+      max-width: 440px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #070c17;
+      color: var(--text);
+      font-size: 0.9rem;
+      margin-bottom: 10px;
+    }
+    .pin-chip {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-family: Consolas, monospace;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: rgba(192, 132, 252, 0.16);
+      color: var(--purple);
+      border: 1px solid rgba(192, 132, 252, 0.4);
+    }
+    .pin-warn { background: rgba(248, 113, 113, 0.16); color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+    .pin-ok { background: rgba(34, 197, 94, 0.16); color: var(--green); border-color: rgba(34, 197, 94, 0.45); }
+
+    .checklist-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 8px;
+      background: var(--panel-2);
+      cursor: pointer;
+    }
+    .checklist-item input { margin-top: 4px; transform: scale(1.15); cursor: pointer; }
+    .checklist-item.done { border-color: rgba(34, 197, 94, 0.5); background: rgba(34, 197, 94, 0.08); }
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .btn:hover { border-color: var(--blue); color: var(--blue); }
+    ul, ol { padding-left: 20px; margin: 6px 0; }
+    li { margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div>
+        <h1>Hướng Dẫn Cắm Dây Chi Tiết (Từ A–Z) — Robot Omni 4 Bánh</h1>
+        <p class="subtitle">Giải thích trực quan từng cổng cắm: Raspberry Pi 4 ↔ YDLIDAR X4 ↔ ESP32 ↔ Động cơ, Cảm biến &amp; Nguồn</p>
+      </div>
+      <div class="badge-row">
+        <span class="badge">Pi 4 (ROS 2 Humble)</span>
+        <span class="badge">YDLIDAR X4</span>
+        <span class="badge">ESP32 30-pin</span>
+        <span class="badge">Khớp config.h</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="tabs">
+      <button class="tab-btn active" onclick="openTab(event, 'tab-usb')">1. Kết Nối Song Song (Ưu Tiên USB + Dự Phòng IP) &amp; WebServer</button>
+      <button class="tab-btn" onclick="openTab(event, 'tab-esp-board')">2. Mặt Chân ESP32 (30 Chân)</button>
+      <button class="tab-btn" onclick="openTab(event, 'tab-modules')">3. Đấu L298N, Encoder, Cảm Biến, Còi</button>
+      <button class="tab-btn" onclick="openTab(event, 'tab-power')">4. Đấu Dây Nguồn Pin 3S (XL4015 &amp; LM2596)</button>
+      <button class="tab-btn" onclick="openTab(event, 'tab-steps')">5. Làm Từng Bước Từ Đầu &amp; Kiểm Tra</button>
+    </div>
+
+    <!-- TAB 1: HYBRID USB PRIORITY + WIFI IP + WEBSERVER -->
+    <div id="tab-usb" class="tab-panel active">
+      <div class="card">
+        <h2>Kiến trúc chốt: Kết nối song song USB Type-C + Wi-Fi IP (Ưu tiên USB vật lý, mất USB tự sang IP)</h2>
+        <div class="alert alert-ok">
+          <strong>Cơ chế tự động chuyển mạch (<code>transport:=auto</code> — mặc định):</strong><br/>
+          • <strong>Ưu tiên 1 (Có dây USB Pi → Type-C ESP32):</strong> Khi bạn cắm cáp USB từ Pi 4 sang cổng Type-C của ESP32, hệ thống tự nhận <code>/dev/esp32</code> và ưu tiên chạy qua dây USB để độ trễ bằng 0 ms.<br/>
+          • <strong>Dự phòng tự động (Không có dây / rút dây USB → chạy qua Wi-Fi IP):</strong> Nếu chưa cắm dây hoặc dây USB bị lỏng/rút ra, Pi 4 tự động chuyển sang truyền nhận qua <strong>Wi-Fi IP</strong> (UDP port <code>8888</code> tới <code>robotlidar.local</code> / IP ESP32) mà robot không bị mất kết nối.<br/>
+          • <strong>2 WebServer điều khiển qua trình duyệt:</strong>
+          <ul style="margin:4px 0 0;">
+            <li><strong>WebServer trên Raspberry Pi 4 (<code>http://&lt;IP_CUA_PI&gt;:8000</code>):</strong> Điều khiển Omni 8 hướng, xem tia LiDAR 360°, Heatmap nhiệt AMG8833, dò line, bật/tắt còi và báo rõ đang chạy <em>USB Vật Lý</em> hay <em>Wi-Fi IP</em>.</li>
+            <li><strong>WebServer trực tiếp trên ESP32 (<code>http://robotlidar.local/</code>):</strong> Test trực tiếp ESP32 qua IP khi cần.</li>
+          </ul>
+          • <strong>YDLIDAR X4:</strong> Cắm 1 sợi Micro-USB từ cổng <code>USB_DATA</code> vào cổng USB của Pi 4.
+        </div>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1100 500" width="100%" style="min-width:860px;height:auto;" xmlns="http://www.w3.org/2000/svg">
+            <!-- PI 4 REALISTIC LAYOUT -->
+            <rect x="30" y="55" width="380" height="390" rx="14" fill="#133a27" stroke="#22c55e" stroke-width="2.5"/>
+            <text x="220" y="88" text-anchor="middle" fill="#dcfce7" font-size="16" font-weight="bold">RASPBERRY PI 4 (Mặt trên)</text>
+            <text x="220" y="108" text-anchor="middle" fill="#86efac" font-size="12">ROS 2 Humble + WebServer :8000 (Mode: AUTO)</text>
+
+            <!-- Pi 4 USB-C Power at bottom left -->
+            <rect x="65" y="422" width="76" height="32" rx="5" fill="#0f172a" stroke="#facc15" stroke-width="2"/>
+            <text x="103" y="443" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="bold">USB-C 5V</text>
+            <text x="103" y="476" text-anchor="middle" fill="#facc15" font-size="11">Cấp nguồn 5V-5A cho Pi</text>
+
+            <!-- Pi 4 40-pin GPIO header (unused) -->
+            <rect x="55" y="128" width="230" height="32" rx="4" fill="#0f172a" stroke="#64748b"/>
+            <text x="170" y="149" text-anchor="middle" fill="#94a3b8" font-size="11">40 chân GPIO (KHÔNG cần cắm gì ở đây)</text>
+
+            <!-- Pi 4 CPU -->
+            <rect x="125" y="185" width="130" height="90" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+            <text x="190" y="216" text-anchor="middle" fill="#7dd3fc" font-size="12" font-weight="bold">Bridge AUTO</text>
+            <text x="190" y="236" text-anchor="middle" fill="#22c55e" font-size="11">1. Ưu tiên USB (/dev/esp32)</text>
+            <text x="190" y="255" text-anchor="middle" fill="#e2e8f0" font-size="11">2. Mất USB → Wi-Fi IP</text>
+
+            <!-- Browser box below CPU -->
+            <rect x="55" y="305" width="250" height="72" rx="8" fill="#0f172a" stroke="#c084fc" stroke-width="1.5"/>
+            <text x="180" y="328" text-anchor="middle" fill="#e9d5ff" font-size="11.5" font-weight="bold">Điện thoại / Laptop mở WebServer:</text>
+            <text x="180" y="348" text-anchor="middle" fill="#7dd3fc" font-size="11.5">http://&lt;IP_PI&gt;:8000</text>
+            <text x="180" y="366" text-anchor="middle" fill="#94a3b8" font-size="10.5">(Hoặc Web ESP32: http://robotlidar.local)</text>
+
+            <!-- Pi 4 4x USB-A Ports on right edge -->
+            <rect x="342" y="120" width="76" height="58" rx="5" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+            <text x="380" y="145" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="bold">USB #1</text>
+            <text x="380" y="164" text-anchor="middle" fill="#38bdf8" font-size="10.5">(LiDAR X4)</text>
+
+            <rect x="342" y="195" width="76" height="58" rx="5" fill="#0f172a" stroke="#475569"/>
+            <text x="380" y="220" text-anchor="middle" fill="#94a3b8" font-size="11">USB trống</text>
+            <text x="380" y="238" text-anchor="middle" fill="#64748b" font-size="10">(USB 3.0)</text>
+
+            <rect x="342" y="270" width="76" height="58" rx="5" fill="#0f172a" stroke="#22c55e" stroke-width="2"/>
+            <text x="380" y="295" text-anchor="middle" fill="#86efac" font-size="11.5" font-weight="bold">USB #2</text>
+            <text x="380" y="314" text-anchor="middle" fill="#22c55e" font-size="10.5">(Type-C ESP)</text>
+
+            <rect x="342" y="345" width="76" height="58" rx="5" fill="#0f172a" stroke="#475569"/>
+            <text x="380" y="379" text-anchor="middle" fill="#94a3b8" font-size="11">Cổng LAN</text>
+
+            <!-- YDLIDAR X4 + BLACK BOARD -->
+            <rect x="610" y="30" width="460" height="205" rx="14" fill="#162033" stroke="#38bdf8" stroke-width="2.5"/>
+            <text x="840" y="58" text-anchor="middle" fill="#7dd3fc" font-size="15" font-weight="bold">1. CỤM YDLIDAR X4 (Cắm USB #1)</text>
+
+            <circle cx="980" cy="142" r="56" fill="#1d4ed8" stroke="#93c5fd" stroke-width="2"/>
+            <text x="980" y="138" text-anchor="middle" fill="#eff6ff" font-size="12" font-weight="bold">Đầu quay</text>
+            <text x="980" y="156" text-anchor="middle" fill="#bfdbfe" font-size="11">LiDAR xanh</text>
+            <line x1="924" y1="142" x2="872" y2="142" stroke="#facc15" stroke-width="4"/>
+            <text x="898" y="132" text-anchor="middle" fill="#fef08a" font-size="10.5">5 dây</text>
+
+            <rect x="640" y="82" width="232" height="122" rx="8" fill="#0b0f19" stroke="#64748b" stroke-width="2"/>
+            <text x="756" y="102" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="bold">Mạch đen EAI (CP2102)</text>
+            <rect x="842" y="124" width="28" height="36" rx="3" fill="#f8fafc" stroke="#94a3b8"/>
+            <text x="832" y="176" text-anchor="end" fill="#cbd5e1" font-size="10">Giắc trắng cắm sẵn</text>
+
+            <rect x="628" y="108" width="66" height="32" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+            <text x="661" y="128" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="bold">USB_DATA</text>
+
+            <rect x="628" y="152" width="66" height="32" rx="4" fill="#1e293b" stroke="#fb923c" stroke-width="2"/>
+            <text x="661" y="172" text-anchor="middle" fill="#fed7aa" font-size="10.5" font-weight="bold">USB_PWR</text>
+
+            <text x="756" y="218" text-anchor="middle" fill="#fb923c" font-size="11">USB_PWR: Bình thường ĐỂ TRỐNG (chỉ cắm 5V phụ nếu quay yếu)</text>
+
+            <!-- Cable Pi USB#1 <-> USB_DATA -->
+            <path d="M 418 149 C 500 149, 530 124, 628 124" fill="none" stroke="#38bdf8" stroke-width="4"/>
+            <rect x="462" y="108" width="126" height="24" rx="5" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="525" y="124" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="bold">Cáp Micro-USB #1</text>
+
+            <!-- ESP32 BOARD -->
+            <rect x="610" y="265" width="460" height="190" rx="14" fill="#162033" stroke="#22c55e" stroke-width="2.5"/>
+            <text x="840" y="294" text-anchor="middle" fill="#86efac" font-size="15" font-weight="bold">2. ESP32 DEVKIT V1 (Song song USB-C + Wi-Fi IP)</text>
+
+            <rect x="650" y="315" width="230" height="105" rx="8" fill="#111827" stroke="#64748b" stroke-width="2"/>
+            <rect x="815" y="332" width="52" height="70" rx="3" fill="#475569" stroke="#cbd5e1"/>
+            <text x="841" y="371" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold">Wi-Fi</text>
+            <rect x="636" y="348" width="44" height="38" rx="4" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+            <text x="658" y="371" text-anchor="middle" fill="#86efac" font-size="9.5" font-weight="bold">Type-C</text>
+            <text x="745" y="352" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="bold">WebServer :80</text>
+            <text x="745" y="370" text-anchor="middle" fill="#86efac" font-size="11" font-weight="bold">UDP Port :8888</text>
+            <text x="745" y="388" text-anchor="middle" fill="#cbd5e1" font-size="10.5">robotlidar.local</text>
+
+            <text x="975" y="348" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="bold">Cấp 5V vào VIN</text>
+            <text x="975" y="368" text-anchor="middle" fill="#e2e8f0" font-size="11">và GND từ LM2596</text>
+            <text x="975" y="388" text-anchor="middle" fill="#94a3b8" font-size="10.5">(Để mất USB vẫn chạy IP!)</text>
+            <text x="840" y="442" text-anchor="middle" fill="#86efac" font-size="11.5">Có USB → ưu tiên chạy USB. Rút/mất USB → tự chuyển ngay sang Wi-Fi IP!</text>
+
+            <!-- USB line (Priority 1) -->
+            <path d="M 418 299 C 500 299, 530 365, 636 365" fill="none" stroke="#22c55e" stroke-width="4"/>
+            <rect x="444" y="286" width="166" height="24" rx="5" fill="#0f172a" stroke="#22c55e"/>
+            <text x="527" y="302" text-anchor="middle" fill="#bbf7d0" font-size="10.5" font-weight="bold">Ưu tiên 1: Cáp USB-A → Type-C</text>
+
+            <!-- Wireless dashed line (Failover 2) -->
+            <path d="M 410 230 C 495 230, 520 385, 636 385" fill="none" stroke="#facc15" stroke-width="2.5" stroke-dasharray="7 5"/>
+            <rect x="444" y="335" width="166" height="24" rx="5" fill="#0f172a" stroke="#facc15"/>
+            <text x="527" y="351" text-anchor="middle" fill="#fef08a" font-size="10.5" font-weight="bold">Dự phòng 2: Wi-Fi IP (UDP :8888)</text>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="step-box">
+            <div class="step-title">Cụ thể trên YDLIDAR X4 &amp; Cáp USB Type-C ESP32:</div>
+            <ol>
+              <li><strong>YDLIDAR X4:</strong> Cắm cáp Micro-USB từ lỗ <code>USB_DATA</code> vào <strong>USB #1 của Pi 4</strong> (lỗ <code>USB_PWR</code> để trống trừ khi quay yếu).</li>
+              <li><strong>ESP32 (Đường ưu tiên #1):</strong> Cắm cáp <strong>USB-A → USB Type-C</strong> từ cổng USB #2 của Pi 4 vào cổng Type-C của ESP32.</li>
+              <li><strong>Kiểm tra trùng chip USB (quan trọng):</strong> Nếu ESP32 cũng dùng chip <code>CP2102</code> (<code>10c4:ea60</code>) giống YDLIDAR X4, nhớ cấu hình theo <code>KERNELS</code> trong <code>99-robot-devices.rules</code> để không bị lẫn <code>/dev/ydlidar</code> và <code>/dev/esp32</code>.</li>
+            </ol>
+          </div>
+          <div class="step-box">
+            <div class="step-title">Đường dự phòng Wi-Fi IP &amp; 2 WebServer:</div>
+            <ol>
+              <li>Mở <code>firmware/esp32_omni_controller/include/config.h</code>, điền <code>WIFI_SSID</code> và <code>WIFI_PASS</code> cùng mạng Wi-Fi với Pi 4.</li>
+              <li>Cấp nguồn <code>5V</code> ổn định từ <code>LM2596</code> vào chân <code>VIN</code> + <code>GND</code> của ESP32 (để nếu rút cáp Type-C ra thì ESP32 vẫn sống và tự chuyển sang chạy qua Wi-Fi IP!).</li>
+              <li>Mở trình duyệt vào <code>http://&lt;IP_PI&gt;:8000</code> để điều khiển robot, xem Radar LiDAR, Heatmap nhiệt và xem trạng thái <strong><code>ESP32: USB Vật Lý</code></strong> hoặc <strong><code>ESP32: Wi-Fi IP</code></strong>.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: REAL ESP32 30-PIN LAYOUT -->
+    <div id="tab-esp-board" class="tab-panel">
+      <div class="card">
+        <h2>Sơ đồ chân thực tế ESP32 DevKit V1 (30 chân) — Nhìn mạch thật để cắm dây</h2>
+        <p class="subtitle" style="margin-bottom:10px;">Đặt mạch ESP32 sao cho <strong>ăng-ten Wi-Fi ở TRÊN</strong>, <strong>lỗ cắm USB ở DƯỚI</strong>, rồi đếm từng chân theo 2 hàng trái &amp; phải dưới đây:</p>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1120 690" width="100%" style="min-width:900px;height:auto;" xmlns="http://www.w3.org/2000/svg">
+            <!-- PCB body -->
+            <rect x="430" y="30" width="260" height="630" rx="14" fill="#111827" stroke="#475569" stroke-width="2.5"/>
+            <!-- Antenna -->
+            <rect x="470" y="42" width="180" height="82" rx="4" fill="#1e293b" stroke="#64748b"/>
+            <text x="560" y="78" text-anchor="middle" fill="#cbd5e1" font-size="13" font-weight="bold">ESP-WROOM-32</text>
+            <text x="560" y="98" text-anchor="middle" fill="#94a3b8" font-size="11">(Ăng-ten ở phía TRÊN)</text>
+            <!-- USB port at bottom -->
+            <rect x="522" y="616" width="76" height="44" rx="4" fill="#334155" stroke="#94a3b8" stroke-width="2"/>
+            <text x="560" y="643" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="bold">USB</text>
+            <text x="560" y="590" text-anchor="middle" fill="#94a3b8" font-size="11">Cắm vào Pi 4</text>
+
+            <!-- LEFT SIDE PINS (15 pins, y starts 155, step 31) -->
+            <!-- 1. EN -->
+            <circle cx="445" cy="155" r="7" fill="#64748b"/><text x="462" y="159" fill="#94a3b8" font-size="11.5" font-weight="bold">EN</text>
+            <text x="415" y="159" text-anchor="end" fill="#64748b" font-size="11.5">Để trống</text>
+
+            <!-- 2. VP / 36 -->
+            <circle cx="445" cy="186" r="7" fill="#22c55e"/><text x="462" y="190" fill="#86efac" font-size="11.5" font-weight="bold">VP (36)</text>
+            <line x1="438" y1="186" x2="360" y2="186" stroke="#22c55e" stroke-width="2"/>
+            <rect x="65" y="173" width="295" height="25" rx="5" fill="#0f291e" stroke="#22c55e"/>
+            <text x="350" y="190" text-anchor="end" fill="#bbf7d0" font-size="11.5">Encoder Kênh A — Bánh Trước-Trái (FL)</text>
+
+            <!-- 3. VN / 39 -->
+            <circle cx="445" cy="217" r="7" fill="#22c55e"/><text x="462" y="221" fill="#86efac" font-size="11.5" font-weight="bold">VN (39)</text>
+            <line x1="438" y1="217" x2="360" y2="217" stroke="#22c55e" stroke-width="2"/>
+            <rect x="65" y="204" width="295" height="25" rx="5" fill="#0f291e" stroke="#22c55e"/>
+            <text x="350" y="221" text-anchor="end" fill="#bbf7d0" font-size="11.5">Encoder Kênh A — Bánh Trước-Phải (FR)</text>
+
+            <!-- 4. D34 -->
+            <circle cx="445" cy="248" r="7" fill="#22c55e"/><text x="462" y="252" fill="#86efac" font-size="11.5" font-weight="bold">D34</text>
+            <line x1="438" y1="248" x2="360" y2="248" stroke="#22c55e" stroke-width="2"/>
+            <rect x="65" y="235" width="295" height="25" rx="5" fill="#0f291e" stroke="#22c55e"/>
+            <text x="350" y="252" text-anchor="end" fill="#bbf7d0" font-size="11.5">Encoder Kênh A — Bánh Sau-Trái (RL)</text>
+
+            <!-- 5. D35 -->
+            <circle cx="445" cy="279" r="7" fill="#22c55e"/><text x="462" y="283" fill="#86efac" font-size="11.5" font-weight="bold">D35</text>
+            <line x1="438" y1="279" x2="360" y2="279" stroke="#22c55e" stroke-width="2"/>
+            <rect x="65" y="266" width="295" height="25" rx="5" fill="#0f291e" stroke="#22c55e"/>
+            <text x="350" y="283" text-anchor="end" fill="#bbf7d0" font-size="11.5">Encoder Kênh A — Bánh Sau-Phải (RR)</text>
+
+            <!-- 6. D32 -->
+            <circle cx="445" cy="310" r="7" fill="#c084fc"/><text x="462" y="314" fill="#e9d5ff" font-size="11.5" font-weight="bold">D32</text>
+            <line x1="438" y1="310" x2="360" y2="310" stroke="#c084fc" stroke-width="2"/>
+            <rect x="65" y="297" width="295" height="25" rx="5" fill="#241438" stroke="#c084fc"/>
+            <text x="350" y="314" text-anchor="end" fill="#f3e8ff" font-size="11.5">L298N #1 (Trước) → IN1 (Bánh FL)</text>
+
+            <!-- 7. D33 -->
+            <circle cx="445" cy="341" r="7" fill="#c084fc"/><text x="462" y="345" fill="#e9d5ff" font-size="11.5" font-weight="bold">D33</text>
+            <line x1="438" y1="341" x2="360" y2="341" stroke="#c084fc" stroke-width="2"/>
+            <rect x="65" y="328" width="295" height="25" rx="5" fill="#241438" stroke="#c084fc"/>
+            <text x="350" y="345" text-anchor="end" fill="#f3e8ff" font-size="11.5">L298N #1 (Trước) → IN2 (Bánh FL)</text>
+
+            <!-- 8. D25 -->
+            <circle cx="445" cy="372" r="7" fill="#c084fc"/><text x="462" y="376" fill="#e9d5ff" font-size="11.5" font-weight="bold">D25</text>
+            <line x1="438" y1="372" x2="360" y2="372" stroke="#c084fc" stroke-width="2"/>
+            <rect x="65" y="359" width="295" height="25" rx="5" fill="#241438" stroke="#c084fc"/>
+            <text x="350" y="376" text-anchor="end" fill="#f3e8ff" font-size="11.5">L298N #1 (Trước) → IN3 (Bánh FR)</text>
+
+            <!-- 9. D26 -->
+            <circle cx="445" cy="403" r="7" fill="#c084fc"/><text x="462" y="407" fill="#e9d5ff" font-size="11.5" font-weight="bold">D26</text>
+            <line x1="438" y1="403" x2="360" y2="403" stroke="#c084fc" stroke-width="2"/>
+            <rect x="65" y="390" width="295" height="25" rx="5" fill="#241438" stroke="#c084fc"/>
+            <text x="350" y="407" text-anchor="end" fill="#f3e8ff" font-size="11.5">L298N #1 (Trước) → IN4 (Bánh FR)</text>
+
+            <!-- 10. D27 -->
+            <circle cx="445" cy="434" r="7" fill="#f472b6"/><text x="462" y="438" fill="#fbcfe8" font-size="11.5" font-weight="bold">D27</text>
+            <line x1="438" y1="434" x2="360" y2="434" stroke="#f472b6" stroke-width="2"/>
+            <rect x="65" y="421" width="295" height="25" rx="5" fill="#311226" stroke="#f472b6"/>
+            <text x="350" y="438" text-anchor="end" fill="#fce7f3" font-size="11.5">L298N #2 (Sau) → IN1 (Bánh RL)</text>
+
+            <!-- 11. D14 -->
+            <circle cx="445" cy="465" r="7" fill="#f472b6"/><text x="462" y="469" fill="#fbcfe8" font-size="11.5" font-weight="bold">D14</text>
+            <line x1="438" y1="465" x2="360" y2="465" stroke="#f472b6" stroke-width="2"/>
+            <rect x="65" y="452" width="295" height="25" rx="5" fill="#311226" stroke="#f472b6"/>
+            <text x="350" y="469" text-anchor="end" fill="#fce7f3" font-size="11.5">L298N #2 (Sau) → IN2 (Bánh RL)</text>
+
+            <!-- 12. D12 (FORBIDDEN) -->
+            <circle cx="445" cy="496" r="7" fill="#f87171"/><text x="462" y="500" fill="#fecaca" font-size="11.5" font-weight="bold">D12</text>
+            <line x1="438" y1="496" x2="360" y2="496" stroke="#f87171" stroke-width="2"/>
+            <rect x="65" y="483" width="295" height="25" rx="5" fill="#381216" stroke="#f87171"/>
+            <text x="350" y="500" text-anchor="end" fill="#fecaca" font-size="11.5">CẤM ĐẤU! (Làm ESP32 lỗi boot)</text>
+
+            <!-- 13. D13 -->
+            <circle cx="445" cy="527" r="7" fill="#f472b6"/><text x="462" y="531" fill="#fbcfe8" font-size="11.5" font-weight="bold">D13</text>
+            <line x1="438" y1="527" x2="360" y2="527" stroke="#f472b6" stroke-width="2"/>
+            <rect x="65" y="514" width="295" height="25" rx="5" fill="#311226" stroke="#f472b6"/>
+            <text x="350" y="531" text-anchor="end" fill="#fce7f3" font-size="11.5">L298N #2 (Sau) → IN3 (Bánh RR)</text>
+
+            <!-- 14. GND -->
+            <circle cx="445" cy="558" r="7" fill="#e2e8f0"/><text x="462" y="562" fill="#f8fafc" font-size="11.5" font-weight="bold">GND</text>
+            <line x1="438" y1="558" x2="360" y2="558" stroke="#94a3b8" stroke-width="2"/>
+            <rect x="65" y="545" width="295" height="25" rx="5" fill="#1e293b" stroke="#94a3b8"/>
+            <text x="350" y="562" text-anchor="end" fill="#e2e8f0" font-size="11.5">Nối chung Mass (-) toàn robot</text>
+
+            <!-- 15. VIN -->
+            <circle cx="445" cy="589" r="7" fill="#fb923c"/><text x="462" y="593" fill="#fed7aa" font-size="11.5" font-weight="bold">VIN</text>
+            <line x1="438" y1="589" x2="360" y2="589" stroke="#fb923c" stroke-width="2"/>
+            <rect x="65" y="576" width="295" height="25" rx="5" fill="#351d0e" stroke="#fb923c"/>
+            <text x="350" y="593" text-anchor="end" fill="#fed7aa" font-size="11.5">Nhận 5.0V từ LM2596 (+5V) &amp; cấp Relay VCC</text>
+
+
+            <!-- RIGHT SIDE PINS (15 pins, y starts 155, step 31) -->
+            <!-- 1. D23 -->
+            <circle cx="675" cy="155" r="7" fill="#f472b6"/><text x="658" y="159" text-anchor="end" fill="#fbcfe8" font-size="11.5" font-weight="bold">D23</text>
+            <line x1="682" y1="155" x2="760" y2="155" stroke="#f472b6" stroke-width="2"/>
+            <rect x="760" y="142" width="320" height="25" rx="5" fill="#311226" stroke="#f472b6"/>
+            <text x="770" y="159" fill="#fce7f3" font-size="11.5">L298N #2 (Sau) → IN4 (Bánh RR)</text>
+
+            <!-- 2. D22 -->
+            <circle cx="675" cy="186" r="7" fill="#38bdf8"/><text x="658" y="190" text-anchor="end" fill="#7dd3fc" font-size="11.5" font-weight="bold">D22</text>
+            <line x1="682" y1="186" x2="760" y2="186" stroke="#38bdf8" stroke-width="2"/>
+            <rect x="760" y="173" width="320" height="25" rx="5" fill="#0c2638" stroke="#38bdf8"/>
+            <text x="770" y="190" fill="#bae6fd" font-size="11.5">I2C SCL → Chung MPU6050 + AMG8833</text>
+
+            <!-- 3. TX0 -->
+            <circle cx="675" cy="217" r="7" fill="#f87171"/><text x="658" y="221" text-anchor="end" fill="#fecaca" font-size="11.5" font-weight="bold">TX0 (1)</text>
+            <line x1="682" y1="217" x2="760" y2="217" stroke="#f87171" stroke-width="2"/>
+            <rect x="760" y="204" width="320" height="25" rx="5" fill="#381216" stroke="#f87171"/>
+            <text x="770" y="221" fill="#fecaca" font-size="11.5">CẤM ĐẤU! (Đang giao tiếp USB với Pi 4)</text>
+
+            <!-- 4. RX0 -->
+            <circle cx="675" cy="248" r="7" fill="#f87171"/><text x="658" y="252" text-anchor="end" fill="#fecaca" font-size="11.5" font-weight="bold">RX0 (3)</text>
+            <line x1="682" y1="248" x2="760" y2="248" stroke="#f87171" stroke-width="2"/>
+            <rect x="760" y="235" width="320" height="25" rx="5" fill="#381216" stroke="#f87171"/>
+            <text x="770" y="252" fill="#fecaca" font-size="11.5">CẤM ĐẤU! (Đang giao tiếp USB với Pi 4)</text>
+
+            <!-- 5. D21 -->
+            <circle cx="675" cy="279" r="7" fill="#38bdf8"/><text x="658" y="283" text-anchor="end" fill="#7dd3fc" font-size="11.5" font-weight="bold">D21</text>
+            <line x1="682" y1="279" x2="760" y2="279" stroke="#38bdf8" stroke-width="2"/>
+            <rect x="760" y="266" width="320" height="25" rx="5" fill="#0c2638" stroke="#38bdf8"/>
+            <text x="770" y="283" fill="#bae6fd" font-size="11.5">I2C SDA → Chung MPU6050 + AMG8833</text>
+
+            <!-- 6. D19 -->
+            <circle cx="675" cy="310" r="7" fill="#facc15"/><text x="658" y="314" text-anchor="end" fill="#fef08a" font-size="11.5" font-weight="bold">D19</text>
+            <line x1="682" y1="310" x2="760" y2="310" stroke="#facc15" stroke-width="2"/>
+            <rect x="760" y="297" width="320" height="25" rx="5" fill="#2e260c" stroke="#facc15"/>
+            <text x="770" y="314" fill="#fef08a" font-size="11.5">Dò line 5 kênh → Chân S1</text>
+
+            <!-- 7. D18 -->
+            <circle cx="675" cy="341" r="7" fill="#facc15"/><text x="658" y="345" text-anchor="end" fill="#fef08a" font-size="11.5" font-weight="bold">D18</text>
+            <line x1="682" y1="341" x2="760" y2="341" stroke="#facc15" stroke-width="2"/>
+            <rect x="760" y="328" width="320" height="25" rx="5" fill="#2e260c" stroke="#facc15"/>
+            <text x="770" y="345" fill="#fef08a" font-size="11.5">Dò line 5 kênh → Chân S2</text>
+
+            <!-- 8. D5 -->
+            <circle cx="675" cy="372" r="7" fill="#facc15"/><text x="658" y="376" text-anchor="end" fill="#fef08a" font-size="11.5" font-weight="bold">D5</text>
+            <line x1="682" y1="372" x2="760" y2="372" stroke="#facc15" stroke-width="2"/>
+            <rect x="760" y="359" width="320" height="25" rx="5" fill="#2e260c" stroke="#facc15"/>
+            <text x="770" y="376" fill="#fef08a" font-size="11.5">Dò line 5 kênh → Chân S3</text>
+
+            <!-- 9. TX2 (17) -->
+            <circle cx="675" cy="403" r="7" fill="#facc15"/><text x="658" y="407" text-anchor="end" fill="#fef08a" font-size="11.5" font-weight="bold">TX2 (17)</text>
+            <line x1="682" y1="403" x2="760" y2="403" stroke="#facc15" stroke-width="2"/>
+            <rect x="760" y="390" width="320" height="25" rx="5" fill="#2e260c" stroke="#facc15"/>
+            <text x="770" y="407" fill="#fef08a" font-size="11.5">Dò line 5 kênh → Chân S4</text>
+
+            <!-- 10. RX2 (16) -->
+            <circle cx="675" cy="434" r="7" fill="#facc15"/><text x="658" y="438" text-anchor="end" fill="#fef08a" font-size="11.5" font-weight="bold">RX2 (16)</text>
+            <line x1="682" y1="434" x2="760" y2="434" stroke="#facc15" stroke-width="2"/>
+            <rect x="760" y="421" width="320" height="25" rx="5" fill="#2e260c" stroke="#facc15"/>
+            <text x="770" y="438" fill="#fef08a" font-size="11.5">Dò line 5 kênh → Chân S5</text>
+
+            <!-- 11. D4 -->
+            <circle cx="675" cy="465" r="7" fill="#fb923c"/><text x="658" y="469" text-anchor="end" fill="#fed7aa" font-size="11.5" font-weight="bold">D4</text>
+            <line x1="682" y1="465" x2="760" y2="465" stroke="#fb923c" stroke-width="2"/>
+            <rect x="760" y="452" width="320" height="25" rx="5" fill="#351d0e" stroke="#fb923c"/>
+            <text x="770" y="469" fill="#fed7aa" font-size="11.5">Relay 5V → Chân IN (bật/tắt đèn còi 12V)</text>
+
+            <!-- 12. D2 -->
+            <circle cx="675" cy="496" r="7" fill="#64748b"/><text x="658" y="500" text-anchor="end" fill="#94a3b8" font-size="11.5" font-weight="bold">D2</text>
+            <text x="770" y="500" fill="#94a3b8" font-size="11.5">LED xanh có sẵn trên board (không đấu ngoài)</text>
+
+            <!-- 13. D15 -->
+            <circle cx="675" cy="527" r="7" fill="#64748b"/><text x="658" y="531" text-anchor="end" fill="#94a3b8" font-size="11.5" font-weight="bold">D15</text>
+            <text x="770" y="531" fill="#94a3b8" font-size="11.5">Chân dự phòng (để trống)</text>
+
+            <!-- 14. GND -->
+            <circle cx="675" cy="558" r="7" fill="#e2e8f0"/><text x="658" y="562" text-anchor="end" fill="#f8fafc" font-size="11.5" font-weight="bold">GND</text>
+            <line x1="682" y1="558" x2="760" y2="558" stroke="#94a3b8" stroke-width="2"/>
+            <rect x="760" y="545" width="320" height="25" rx="5" fill="#1e293b" stroke="#94a3b8"/>
+            <text x="770" y="562" fill="#e2e8f0" font-size="11.5">Nối chung GND tới cảm biến, L298N, Relay</text>
+
+            <!-- 15. 3V3 -->
+            <circle cx="675" cy="589" r="7" fill="#38bdf8"/><text x="658" y="593" text-anchor="end" fill="#7dd3fc" font-size="11.5" font-weight="bold">3V3</text>
+            <line x1="682" y1="589" x2="760" y2="589" stroke="#38bdf8" stroke-width="2"/>
+            <rect x="760" y="576" width="320" height="25" rx="5" fill="#0c2638" stroke="#38bdf8"/>
+            <text x="770" y="593" fill="#bae6fd" font-size="11.5">Nguồn 3.3V cho MPU6050, AMG8833, Encoder</text>
+          </svg>
+        </div>
+
+        <div class="alert alert-warn">
+          <strong>Lưu ý khi cầm board ESP32 thật trên tay:</strong> Một số lô mạch ESP32 30 chân có thể đảo nhẹ thứ tự 2 chân cuối cùng ở góc dưới (<code>GND</code> / <code>VIN</code> hoặc <code>GND</code> / <code>3V3</code>). Luôn đọc đúng chữ <code>D32</code>, <code>D33</code>, <code>VIN</code>, <code>3V3</code>, <code>GND</code> in ngay cạnh từng lỗ chân trên board của bạn!
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: MODULES WIRING -->
+    <div id="tab-modules" class="tab-panel">
+      <!-- CỤM A: L298N + MOTOR + ENCODER -->
+      <div class="card">
+        <h2>Cụm A: Đấu 2 mạch cầu H L298N + 4 Động cơ + 4 Encoder</h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1100 360" width="100%" style="min-width:860px;height:auto;" xmlns="http://www.w3.org/2000/svg">
+            <!-- L298N #1 -->
+            <rect x="30" y="25" width="330" height="305" rx="12" fill="#131c2e" stroke="#c084fc" stroke-width="2"/>
+            <text x="195" y="52" text-anchor="middle" fill="#e9d5ff" font-size="14" font-weight="bold">L298N #1 (2 Bánh TRƯỚC: FL &amp; FR)</text>
+
+            <!-- Terminal blocks -->
+            <rect x="48" y="72" width="135" height="65" rx="6" fill="#0f172a" stroke="#f87171"/>
+            <text x="115" y="92" text-anchor="middle" fill="#fecaca" font-size="11.5" font-weight="bold">Khối nguồn xanh 3 lỗ</text>
+            <text x="115" y="110" text-anchor="middle" fill="#f87171" font-size="11">12V ← (+) Pin 12V</text>
+            <text x="115" y="126" text-anchor="middle" fill="#cbd5e1" font-size="11">GND ← (-) Chung Mass</text>
+
+            <rect x="200" y="72" width="145" height="65" rx="6" fill="#0f172a" stroke="#facc15"/>
+            <text x="272" y="94" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="bold">Jumper ENA &amp; ENB</text>
+            <text x="272" y="113" text-anchor="middle" fill="#facc15" font-size="11">GIỮ NGUYÊN 2 nắp nhựa!</text>
+            <text x="272" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">(Không tháo jumper ra)</text>
+
+            <rect x="48" y="152" width="297" height="72" rx="6" fill="#0f172a" stroke="#c084fc"/>
+            <text x="196" y="172" text-anchor="middle" fill="#e9d5ff" font-size="11.5" font-weight="bold">4 chân điều khiển IN1..IN4 (cắm dây Dupont đực-cái)</text>
+            <text x="196" y="192" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN1 → ESP32 D32   |   IN2 → ESP32 D33</text>
+            <text x="196" y="211" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN3 → ESP32 D25   |   IN4 → ESP32 D26</text>
+
+            <rect x="48" y="238" width="142" height="74" rx="6" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="119" y="258" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="bold">OUT1 &amp; OUT2</text>
+            <text x="119" y="278" text-anchor="middle" fill="#cbd5e1" font-size="11">2 dây nguồn lớn của</text>
+            <text x="119" y="295" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="bold">Motor Trước-Trái (FL)</text>
+
+            <rect x="203" y="238" width="142" height="74" rx="6" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="274" y="258" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="bold">OUT3 &amp; OUT4</text>
+            <text x="274" y="278" text-anchor="middle" fill="#cbd5e1" font-size="11">2 dây nguồn lớn của</text>
+            <text x="274" y="295" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="bold">Motor Trước-Phải (FR)</text>
+
+            <!-- L298N #2 -->
+            <rect x="385" y="25" width="330" height="305" rx="12" fill="#131c2e" stroke="#f472b6" stroke-width="2"/>
+            <text x="550" y="52" text-anchor="middle" fill="#fbcfe8" font-size="14" font-weight="bold">L298N #2 (2 Bánh SAU: RL &amp; RR)</text>
+
+            <rect x="403" y="72" width="135" height="65" rx="6" fill="#0f172a" stroke="#f87171"/>
+            <text x="470" y="92" text-anchor="middle" fill="#fecaca" font-size="11.5" font-weight="bold">Khối nguồn xanh 3 lỗ</text>
+            <text x="470" y="110" text-anchor="middle" fill="#f87171" font-size="11">12V ← (+) Pin 12V</text>
+            <text x="470" y="126" text-anchor="middle" fill="#cbd5e1" font-size="11">GND ← (-) Chung Mass</text>
+
+            <rect x="555" y="72" width="145" height="65" rx="6" fill="#0f172a" stroke="#facc15"/>
+            <text x="627" y="94" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="bold">Jumper ENA &amp; ENB</text>
+            <text x="627" y="113" text-anchor="middle" fill="#facc15" font-size="11">GIỮ NGUYÊN 2 nắp nhựa!</text>
+            <text x="627" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">(Không tháo jumper ra)</text>
+
+            <rect x="403" y="152" width="297" height="72" rx="6" fill="#0f172a" stroke="#f472b6"/>
+            <text x="551" y="172" text-anchor="middle" fill="#fbcfe8" font-size="11.5" font-weight="bold">4 chân điều khiển IN1..IN4</text>
+            <text x="551" y="192" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN1 → ESP32 D27   |   IN2 → ESP32 D14</text>
+            <text x="551" y="211" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN3 → ESP32 D13   |   IN4 → ESP32 D23</text>
+
+            <rect x="403" y="238" width="142" height="74" rx="6" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="474" y="258" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="bold">OUT1 &amp; OUT2</text>
+            <text x="474" y="278" text-anchor="middle" fill="#cbd5e1" font-size="11">2 dây nguồn lớn của</text>
+            <text x="474" y="295" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="bold">Motor Sau-Trái (RL)</text>
+
+            <rect x="558" y="238" width="142" height="74" rx="6" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="629" y="258" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="bold">OUT3 &amp; OUT4</text>
+            <text x="629" y="278" text-anchor="middle" fill="#cbd5e1" font-size="11">2 dây nguồn lớn của</text>
+            <text x="629" y="295" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="bold">Motor Sau-Phải (RR)</text>
+
+            <!-- ENCODER BLOCK -->
+            <rect x="740" y="25" width="330" height="305" rx="12" fill="#131c2e" stroke="#22c55e" stroke-width="2"/>
+            <text x="905" y="52" text-anchor="middle" fill="#bbf7d0" font-size="14" font-weight="bold">ĐẤU 4 DÂY ENCODER (Đuôi động cơ)</text>
+            <text x="905" y="74" text-anchor="middle" fill="#94a3b8" font-size="11.5">Mỗi motor thường có giắc 6 dây:</text>
+
+            <rect x="758" y="88" width="294" height="122" rx="6" fill="#0f172a" stroke="#22c55e"/>
+            <text x="770" y="108" fill="#cbd5e1" font-size="11.5">• <tspan fill="#f87171" font-weight="bold">M1, M2</tspan>: Đấu vào OUT1/OUT2 của L298N</text>
+            <text x="770" y="128" fill="#cbd5e1" font-size="11.5">• <tspan fill="#38bdf8" font-weight="bold">VCC (Encoder)</tspan>: Nối chung vào chân <tspan fill="#7dd3fc">3V3</tspan> ESP32</text>
+            <text x="770" y="148" fill="#cbd5e1" font-size="11.5">• <tspan fill="#e2e8f0" font-weight="bold">GND (Encoder)</tspan>: Nối chung vào <tspan fill="#e2e8f0">GND</tspan></text>
+            <text x="770" y="168" fill="#cbd5e1" font-size="11.5">• <tspan fill="#22c55e" font-weight="bold">Kênh A (C1)</tspan>: FL→<tspan fill="#86efac">VP(36)</tspan>, FR→<tspan fill="#86efac">VN(39)</tspan>,</text>
+            <text x="838" y="186" fill="#86efac" font-size="11.5">RL→D34, RR→D35</text>
+            <text x="770" y="203" fill="#94a3b8" font-size="11">• Kênh B (C2): Bỏ trống (code đọc 1 kênh A)</text>
+
+            <rect x="758" y="222" width="294" height="90" rx="6" fill="#2e260c" stroke="#facc15"/>
+            <text x="905" y="242" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="bold">Nếu đọc Encoder thấy số xung = 0:</text>
+            <text x="905" y="262" text-anchor="middle" fill="#fde68a" font-size="11">Gắn 1 điện trở 10kΩ nối giữa chân</text>
+            <text x="905" y="280" text-anchor="middle" fill="#fde68a" font-size="11">Kênh A (36/39/34/35) và chân 3V3</text>
+            <text x="905" y="298" text-anchor="middle" fill="#94a3b8" font-size="10.5">(Do 4 chân này của ESP32 không có pull-up sẵn)</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- CỤM B & C: SENSORS + RELAY -->
+      <div class="grid-2">
+        <div class="card">
+          <h2>Cụm B: Đấu I2C (MPU6050 + AMG8833) &amp; Dò line 5 kênh</h2>
+          <div class="step-box">
+            <div class="step-title">1. Bus I2C dùng chung cho cả MPU6050 và AMG8833</div>
+            <p>Hai module này dùng chung 4 sợi dây với ESP32 (nối song song chữ Y):</p>
+            <ul>
+              <li><code>VCC / VIN</code> của cả MPU6050 và AMG8833 → nối vào chân <code>3V3</code> của ESP32.</li>
+              <li><code>GND</code> của cả hai → nối vào <code>GND</code> ESP32.</li>
+              <li><code>SDA</code> của cả hai → nối chung vào chân <code>D21</code> ESP32.</li>
+              <li><code>SCL</code> của cả hai → nối chung vào chân <code>D22</code> ESP32.</li>
+              <li>Trên MPU6050: nối chân <code>AD0</code> xuống <code>GND</code> (hoặc để trống nếu mạch đã kéo sẵn) để giữ địa chỉ <code>0x68</code>, không trùng với AMG8833 (<code>0x69</code>).</li>
+            </ul>
+          </div>
+          <div class="step-box">
+            <div class="step-title">2. Thanh cảm biến dò line 5 kênh</div>
+            <ul>
+              <li><code>S1</code> → <code>D19</code> | <code>S2</code> → <code>D18</code> | <code>S3</code> → <code>D5</code> | <code>S4</code> → <code>TX2 (17)</code> | <code>S5</code> → <code>RX2 (16)</code>.</li>
+              <li>Cấp nguồn <code>3.3V</code> cho thanh dò line nếu mạch hỗ trợ 3.3V. Nếu thanh dò line bắt buộc cấp <code>5V</code> và xuất tín hiệu <code>5V</code>, hãy gắn cầu chia áp (1kΩ nối tiếp + 2kΩ xuống GND) trước khi đưa vào GPIO để bảo vệ chân ESP32.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Cụm C: Đấu Relay 5V đóng ngắt đèn còi 12V (LTE-1101J)</h2>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 520 265" width="100%" xmlns="http://www.w3.org/2000/svg">
+              <!-- ESP32 side -->
+              <rect x="15" y="45" width="125" height="145" rx="8" fill="#101827" stroke="#22c55e" stroke-width="2"/>
+              <text x="77" y="70" text-anchor="middle" fill="#86efac" font-size="12" font-weight="bold">ESP32 / Nguồn 5V</text>
+              <text x="77" y="105" text-anchor="middle" fill="#fb923c" font-size="11.5">VIN / 5V LM2596</text>
+              <text x="77" y="135" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GND</text>
+              <text x="77" y="165" text-anchor="middle" fill="#facc15" font-size="11.5" font-weight="bold">D4 (GPIO 4)</text>
+
+              <!-- Relay -->
+              <rect x="185" y="35" width="155" height="170" rx="8" fill="#1e293b" stroke="#fb923c" stroke-width="2"/>
+              <text x="262" y="58" text-anchor="middle" fill="#fed7aa" font-size="12.5" font-weight="bold">Module Relay 5V</text>
+              <text x="195" y="105" fill="#fb923c" font-size="11">VCC</text>
+              <text x="195" y="135" fill="#e2e8f0" font-size="11">GND</text>
+              <text x="195" y="165" fill="#facc15" font-size="11">IN</text>
+
+              <text x="330" y="95" text-anchor="end" fill="#f87171" font-size="11" font-weight="bold">COM</text>
+              <text x="330" y="140" text-anchor="end" fill="#f87171" font-size="11" font-weight="bold">NO</text>
+              <text x="330" y="182" text-anchor="end" fill="#64748b" font-size="11">NC (bỏ)</text>
+
+              <!-- Lines left -->
+              <line x1="140" y1="101" x2="185" y2="101" stroke="#fb923c" stroke-width="2.5"/>
+              <line x1="140" y1="131" x2="185" y2="131" stroke="#94a3b8" stroke-width="2.5"/>
+              <line x1="140" y1="161" x2="185" y2="161" stroke="#facc15" stroke-width="2.5"/>
+
+              <!-- Siren 12V + Battery -->
+              <rect x="385" y="35" width="120" height="80" rx="8" fill="#2e1215" stroke="#f87171" stroke-width="2"/>
+              <text x="445" y="62" text-anchor="middle" fill="#fecaca" font-size="12" font-weight="bold">Đèn còi 12V</text>
+              <text x="445" y="80" text-anchor="middle" fill="#fca5a5" font-size="11">LTE-1101J</text>
+              <text x="445" y="102" text-anchor="middle" fill="#cbd5e1" font-size="10.5">(Dây + và dây -)</text>
+
+              <rect x="385" y="155" width="120" height="65" rx="8" fill="#0f172a" stroke="#f87171"/>
+              <text x="445" y="182" text-anchor="middle" fill="#fecaca" font-size="12" font-weight="bold">Nguồn Pin 12V</text>
+              <text x="445" y="202" text-anchor="middle" fill="#94a3b8" font-size="11">(+12V) và (- GND)</text>
+
+              <!-- 12V COM -> NO -> Siren+ -->
+              <path d="M 385 175 L 360 175 L 360 91 L 340 91" fill="none" stroke="#f87171" stroke-width="2.5"/>
+              <path d="M 340 136 L 372 136 L 372 62 L 385 62" fill="none" stroke="#f87171" stroke-width="2.5"/>
+              <line x1="445" y1="115" x2="445" y2="155" stroke="#94a3b8" stroke-width="2.5"/>
+              <text x="260" y="236" text-anchor="middle" fill="#cbd5e1" font-size="11">Dây (+) 12V đi vào COM → ra NO → vào (+) còi. Dây (-) còi nối thẳng (-) Pin.</text>
+            </svg>
+          </div>
+          <p class="subtitle">Nếu bật robot mà còi kêu luôn ngược lại lệnh, vào <code>config.h</code> đổi <code>RELAY_ACTIVE_LOW</code> từ <code>false</code> sang <code>true</code>.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: POWER WIRING -->
+    <div id="tab-power" class="tab-panel">
+      <div class="card">
+        <h2>Đấu dây nguồn từ Pin LiPo 3S (12V) — Nhìn đúng cực (+) và (-)</h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1100 380" width="100%" style="min-width:860px;height:auto;" xmlns="http://www.w3.org/2000/svg">
+            <!-- Battery -->
+            <rect x="25" y="120" width="160" height="120" rx="10" fill="#2e1215" stroke="#f87171" stroke-width="2.5"/>
+            <text x="105" y="154" text-anchor="middle" fill="#fecaca" font-size="14" font-weight="bold">PIN LiPo 3S</text>
+            <text x="105" y="176" text-anchor="middle" fill="#fca5a5" font-size="12">11.1V – 12.6V</text>
+            <text x="105" y="205" text-anchor="middle" fill="#f87171" font-size="11.5" font-weight="bold">Dây ĐỎ (+)</text>
+            <text x="105" y="225" text-anchor="middle" fill="#cbd5e1" font-size="11.5" font-weight="bold">Dây ĐEN (-)</text>
+
+            <!-- Switch + Terminal block -->
+            <rect x="235" y="130" width="145" height="100" rx="10" fill="#131c2e" stroke="#facc15" stroke-width="2"/>
+            <text x="307" y="158" text-anchor="middle" fill="#fef08a" font-size="12.5" font-weight="bold">Công tắc 20A</text>
+            <text x="307" y="180" text-anchor="middle" fill="#cbd5e1" font-size="11.5">+ Domino chia 3 nhánh</text>
+            <text x="307" y="206" text-anchor="middle" fill="#94a3b8" font-size="10.5">(Ngắt dây ĐỎ khi tắt máy)</text>
+
+            <line x1="185" y1="155" x2="235" y2="155" stroke="#f87171" stroke-width="3.5"/>
+            <line x1="185" y1="205" x2="235" y2="205" stroke="#94a3b8" stroke-width="3.5"/>
+
+            <!-- Branch 1: XL4015 -->
+            <rect x="445" y="25" width="275" height="98" rx="10" fill="#131c2e" stroke="#facc15" stroke-width="2"/>
+            <text x="582" y="48" text-anchor="middle" fill="#fef08a" font-size="13" font-weight="bold">Nhánh 1: Mạch hạ áp XL4015 (5A)</text>
+            <text x="582" y="70" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN+/IN- ← 12V | Vặn chỉnh OUT = 5.05V</text>
+            <text x="582" y="92" text-anchor="middle" fill="#fde68a" font-size="11.5">OUT+/OUT- → Cáp USB-C cấp nguồn Pi 4</text>
+
+            <!-- Branch 2: LM2596 -->
+            <rect x="445" y="142" width="275" height="104" rx="10" fill="#131c2e" stroke="#fb923c" stroke-width="2"/>
+            <text x="582" y="165" text-anchor="middle" fill="#fed7aa" font-size="13" font-weight="bold">Nhánh 2: Mạch hạ áp LM2596 (3A)</text>
+            <text x="582" y="187" text-anchor="middle" fill="#cbd5e1" font-size="11.5">IN+/IN- ← 12V | Vặn chỉnh OUT = 5.00V</text>
+            <text x="582" y="209" text-anchor="middle" fill="#fed7aa" font-size="11.5">OUT+ → ESP32 (VIN), Relay (VCC),</text>
+            <text x="582" y="227" text-anchor="middle" fill="#fed7aa" font-size="11.5">và cổng USB_PWR LiDAR (nếu cần)</text>
+
+            <!-- Branch 3: 12V direct -->
+            <rect x="445" y="264" width="275" height="92" rx="10" fill="#131c2e" stroke="#f87171" stroke-width="2"/>
+            <text x="582" y="288" text-anchor="middle" fill="#fecaca" font-size="13" font-weight="bold">Nhánh 3: Nguồn 12V trực tiếp</text>
+            <text x="582" y="310" text-anchor="middle" fill="#cbd5e1" font-size="11.5">+12V → Chân 12V của 2x L298N</text>
+            <text x="582" y="330" text-anchor="middle" fill="#cbd5e1" font-size="11.5">+12V → Tiếp điểm COM của Relay (Còi 12V)</text>
+
+            <!-- Wires to 3 branches -->
+            <path d="M 380 155 L 412 155 L 412 65 L 445 65" fill="none" stroke="#f87171" stroke-width="3"/>
+            <line x1="380" y1="168" x2="445" y2="168" stroke="#f87171" stroke-width="3"/>
+            <path d="M 380 180 L 412 180 L 412 295 L 445 295" fill="none" stroke="#f87171" stroke-width="3"/>
+
+            <!-- Common GND bar -->
+            <rect x="780" y="45" width="290" height="295" rx="12" fill="#0f172a" stroke="#94a3b8" stroke-width="2.5"/>
+            <text x="925" y="76" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="bold">QUY TẮC CHUNG GND (-)</text>
+            <text x="925" y="106" text-anchor="middle" fill="#cbd5e1" font-size="12">Tất cả cực âm (-) phải nối thông</text>
+            <text x="925" y="126" text-anchor="middle" fill="#cbd5e1" font-size="12">với nhau thành 1 mạng Mass chung:</text>
+            <text x="805" y="160" fill="#e2e8f0" font-size="11.5">✓ Cực (-) Pin 3S</text>
+            <text x="805" y="185" fill="#e2e8f0" font-size="11.5">✓ IN- &amp; OUT- của XL4015, LM2596</text>
+            <text x="805" y="210" fill="#e2e8f0" font-size="11.5">✓ Chân GND của 2x L298N</text>
+            <text x="805" y="235" fill="#e2e8f0" font-size="11.5">✓ Chân GND của ESP32 &amp; Pi 4</text>
+            <text x="805" y="260" fill="#e2e8f0" font-size="11.5">✓ GND cảm biến, Relay, Còi 12V</text>
+            <text x="925" y="305" text-anchor="middle" fill="#f87171" font-size="11.5" font-weight="bold">Không chung GND = tín hiệu nhảy loạn!</text>
+          </svg>
+        </div>
+        <div class="alert alert-danger">
+          <strong>Bắt buộc đo đồng hồ VOM trước khi cắm Pi 4 và ESP32:</strong> Cấp điện 12V cho XL4015 và LM2596 khi <em>chưa cắm tải</em>, dùng tua-vít vặn biến trở trên mạch hạ áp sao cho đồng hồ đo ra đúng <strong>5.0V</strong> rồi mới cắm vào Pi 4 / ESP32.
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: STEP-BY-STEP + COMMANDS -->
+    <div id="tab-steps" class="tab-panel">
+      <div class="card">
+        <h2>Thứ tự lắp &amp; chạy thử 5 bước (đảm bảo không cháy, dễ tìm lỗi)</h2>
+
+        <div class="step-box">
+          <div class="step-title">Bước 1: Nhập Wi-Fi và nạp code cho ESP32 trên Windows</div>
+          <p>Mở <code>firmware/esp32_omni_controller/include/config.h</code>, sửa <code>WIFI_SSID</code> và <code>WIFI_PASS</code> đúng với Wi-Fi dùng chung với Pi 4. Cắm ESP32 vào laptop Windows bằng cáp USB rồi bấm Upload bằng VS Code + PlatformIO. Mở Serial Monitor (<code>115200</code>) bạn sẽ thấy dòng <code>NET,READY,&lt;IP_ESP32&gt;,8888,80</code> và các dòng <code>TEL,...</code> — thử mở trình duyệt gõ <code>http://&lt;IP_ESP32&gt;/</code> hoặc <code>http://robotlidar.local</code> là thấy ngay WebServer của ESP32!</p>
+        </div>
+
+        <div class="step-box">
+          <div class="step-title">Bước 2: Chỉnh nguồn 5V bằng đồng hồ VOM</div>
+          <p>Đấu Pin 3S qua công tắc vào <code>XL4015</code> và <code>LM2596</code> (chưa nối vào Pi 4 và ESP32). Đo đầu ra <code>XL4015</code> đạt <code>5.05V</code>, <code>LM2596</code> đạt <code>5.0V</code>.</p>
+        </div>
+
+        <div class="step-box">
+          <div class="step-title">Bước 3: Cắm LiDAR + USB Type-C ESP32 vào Pi 4 &amp; test tự động chuyển mạch sang Wi-Fi IP</div>
+          <ul>
+            <li>Cắm cáp Micro-USB từ <strong><code>USB_DATA</code></strong> của LiDAR vào USB #1 của Pi 4.</li>
+            <li>Cắm cáp <strong>USB-A → Type-C</strong> từ USB #2 của Pi 4 sang ESP32 (và vẫn cấp 5V vào <code>VIN</code> + <code>GND</code> cho ESP32 để khi rút cáp USB thì ESP32 không bị tắt nguồn).</li>
+            <li>SSH vào Pi 4, build lại ROS 2 workspace và chạy:</li>
+          </ul>
+          <pre>cd ~/Robot_Pi4_Lidar
+./scripts/setup_udev.sh
+cd ros2_ws &amp;&amp; colcon build --symlink-install
+source ~/.bashrc
+
+# Chạy mặc định transport:=auto (ưu tiên USB vật lý, rút/mất USB tự sang Wi-Fi IP):
+ros2 launch omni_robot robot_bringup.launch.py
+
+# Hoặc truyền thẳng IP ESP32 nếu dùng IP tĩnh / mạng không hỗ trợ .local:
+ros2 launch omni_robot robot_bringup.launch.py esp32_host:=192.168.1.88</pre>
+          <div class="alert alert-ok">
+            <strong>Test thực tế:</strong> Mở <code>http://&lt;IP_CUA_PI&gt;:8000</code> trên trình duyệt → khi cắm cáp Type-C bạn sẽ thấy nhãn <code>ESP32: USB Vật Lý</code>. Thử rút cáp Type-C ra khỏi Pi 4 → sau ~1.5 giây nhãn tự chuyển sang <code>ESP32: Wi-Fi IP</code> và xe vẫn lái bình thường! Cắm lại cáp Type-C → tự quay lại <code>ESP32: USB Vật Lý</code>.
+          </div>
+        </div>
+
+        <div class="step-box">
+          <div class="step-title">Bước 4: Đấu 2 mạch L298N + 4 Động cơ + 4 Encoder (kê khung robot lên khỏi mặt đất!)</div>
+          <p>Đấu đúng chân <code>GPIO 32,33,25,26,27,14,13,23</code> vào <code>IN1..IN4</code> (giữ nguyên jumper <code>ENA/ENB</code>), kê 4 bánh xe lên cao khỏi mặt bàn, chạy <code>teleop_twist_keyboard</code> bấm tiến (<code>i</code>). Nếu bánh nào quay ngược chiều thì đổi số <code>1</code> thành <code>-1</code> ở dòng <code>MOTOR_xx_DIR</code> trong <code>config.h</code> rồi nạp lại ESP32.</p>
+        </div>
+
+        <div class="step-box">
+          <div class="step-title">Bước 5: Đấu tiếp MPU6050, AMG8833, Dò line 5 kênh và Relay 12V</div>
+          <p>Đấu nốt I2C (<code>D21/D22</code>), dò line (<code>19,18,5,17,16</code>) và Relay (<code>D4</code>), rồi kiểm tra bằng:</p>
+          <pre>ros2 topic echo /imu/data_raw --once
+ros2 topic echo /thermal/max_temp
+ros2 topic pub --once /alarm_cmd std_msgs/msg/Bool "{data: true}"</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Checklist kiểm tra (Tự động lưu trên trình duyệt)</h2>
+        <div id="checklist"></div>
+        <button class="btn" onclick="resetChecklist()">Đặt lại Checklist</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function openTab(evt, tabId) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById(tabId).classList.add('active');
+      evt.currentTarget.classList.add('active');
+    }
+
+    const CHECK_ITEMS = [
+      "Bước 1: Đã nạp firmware cho ESP32 và thấy dòng TEL,... trên Serial Monitor 115200.",
+      "Bước 2: Đã dùng đồng hồ VOM đo XL4015 = 5.05V và LM2596 = 5.0V trước khi cắm tải.",
+      "Bước 3: Đã kiểm tra thông mạch GND chung giữa Pin 3S, hạ áp, L298N, ESP32 và Pi 4.",
+      "Bước 4: Đã cắm Micro-USB vào cổng USB_DATA (mạch đen LiDAR) nối vào Pi 4.",
+      "Bước 5: Đã cắm cáp USB từ ESP32 nối vào cổng USB còn lại của Pi 4.",
+      "Bước 6: Đã kiểm tra ls -l /dev/ydlidar /dev/esp32 trên Pi 4 thấy cả 2 cổng.",
+      "Bước 7: Đã giữ nguyên jumper nhựa trên ENA và ENB của cả hai mạch L298N.",
+      "Bước 8: Đã kiểm tra không cắm dây vào GPIO 12, GPIO 1 (TX0), GPIO 3 (RX0).",
+      "Bước 9: Đã chạy ros2 launch omni_robot robot_bringup.launch.py và thấy /scan, /odom."
+    ];
+
+    const STORAGE_KEY = 'omni_robot_wiring_checklist_v2';
+
+    function renderChecklist() {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const root = document.getElementById('checklist');
+      root.innerHTML = '';
+      CHECK_ITEMS.forEach((text, idx) => {
+        const checked = !!saved[idx];
+        const label = document.createElement('label');
+        label.className = 'checklist-item' + (checked ? ' done' : '');
+        label.innerHTML = `<input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleCheck(${idx}, this.checked)"><span>${text}</span>`;
+        root.appendChild(label);
+      });
+    }
+
+    function toggleCheck(idx, val) {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      saved[idx] = val;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      renderChecklist();
+    }
+
+    function resetChecklist() {
+      localStorage.removeItem(STORAGE_KEY);
+      renderChecklist();
+    }
+
+    renderChecklist();
+  </script>
+</body>
+</html>
