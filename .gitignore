@@ -30,3 +30,7 @@ Thumbs.db
 # Saved maps (keep directory, ignore large generated files if desired)
 # ros2_ws/src/omni_robot/maps/*.pgm
 
+# Cloned external driver & runtime alert snapshots
+ros2_ws/src/ydlidar_ros2_driver/
+ros2_ws/src/omni_robot/alerts/*.jpg
+

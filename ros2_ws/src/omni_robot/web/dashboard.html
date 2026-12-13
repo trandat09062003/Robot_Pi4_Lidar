@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>OMNI AMR SECURITY &amp; PATROL — Pi 4 + ESP32 + YDLIDAR X4 + YOLO</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #101829;
+      --panel2: #0a101d;
+      --border: #24324a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #0f1c34 0%, var(--bg) 55%);
+      color: var(--text);
+      padding: 14px;
+    }
+    .wrap { max-width: 1480px; margin: 0 auto; }
+
+    .topbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; background: rgba(16, 24, 41, 0.95); border: 1px solid var(--border);
+      border-radius: 14px; padding: 12px 16px; margin-bottom: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--cyan); box-shadow: 0 0 12px var(--cyan);
+    }
+    .title { font-size: 1.05rem; font-weight: 800; color: #f8fafc; }
+    .subtitle { font-size: 0.76rem; color: var(--muted); margin-top: 2px; }
+    .status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    .pill {
+      padding: 5px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+      background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); color: var(--cyan);
+      white-space: nowrap;
+    }
+    .pill.ok { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.45); color: #4ade80; }
+    .pill.bad { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.55); color: #f87171; }
+    .pill.warn { background: rgba(245,158,11,.15); border-color: rgba(245,158,11,.45); color: #fbbf24; }
+    .estop-top {
+      padding: 8px 15px; border-radius: 10px; border: 1px solid #f87171;
+      background: linear-gradient(135deg, #b91c1c, #7f1d1d);
+      color: #fff; font-weight: 800; font-size: 0.82rem; cursor: pointer;
+      box-shadow: 0 0 16px rgba(239,68,68,.35);
+    }
+
+    .person-banner {
+      display: none; padding: 11px 16px; border-radius: 12px; margin-bottom: 12px;
+      background: linear-gradient(90deg, rgba(185,28,28,0.92), rgba(127,29,29,0.92));
+      border: 1px solid #fca5a5; color: #fff; font-weight: 800; font-size: 0.94rem;
+      justify-content: space-between; align-items: center; gap: 10px;
+      animation: pulseAlert 1s infinite alternate;
+    }
+    .person-banner.show { display: flex; }
+    @keyframes pulseAlert { from { box-shadow: 0 0 8px rgba(239,68,68,.4); } to { box-shadow: 0 0 22px rgba(239,68,68,.9); } }
+
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px; align-items: start;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.28);
+    }
+    .card.wide { grid-column: 1 / -1; }
+    .card-hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 8px; margin-bottom: 10px; padding-bottom: 8px;
+      border-bottom: 1px solid rgba(36, 50, 74, 0.7);
+    }
+    .card-hdr h3 { margin: 0; font-size: 0.94rem; font-weight: 700; color: #f1f5f9; }
+    .tag { font-size: 0.72rem; font-weight: 700; color: var(--cyan); text-transform: uppercase; letter-spacing: 0.5px; }
+
+    .mode-bar {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+      background: var(--panel2); padding: 5px; border-radius: 11px;
+      border: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .mode-btn {
+      padding: 8px 6px; border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-weight: 700; font-size: 0.78rem; cursor: pointer;
+    }
+    .mode-btn.active { background: rgba(56, 189, 248, 0.16); border-color: var(--cyan); color: #f8fafc; }
+    .mode-btn.active.auto { background: rgba(34, 197, 94, 0.18); border-color: var(--green); color: #bbf7d0; }
+
+    .mode-banner {
+      display: none; padding: 8px 10px; border-radius: 8px; margin-bottom: 8px;
+      font-size: 0.8rem; font-weight: 600;
+      background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac;
+    }
+    .mode-banner.show { display: block; }
+    .alert-inline {
+      display: none; padding: 8px 10px; border-radius: 8px; margin-bottom: 8px;
+      font-size: 0.8rem; font-weight: 600;
+      background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5;
+    }
+    .alert-inline.show { display: block; }
+
+    .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 10px 0; }
+    .pad.disabled { opacity: 0.45; pointer-events: none; }
+    button.ctrl {
+      padding: 12px 6px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel2); color: #f8fafc; font-weight: 700; font-size: 0.82rem;
+      cursor: pointer; user-select: none; touch-action: none;
+    }
+    button.ctrl:hover { border-color: #475569; }
+    button.ctrl:active, button.ctrl.pressed { background: #0284c7; border-color: var(--cyan); }
+    button.stop { background: #7f1d1d; border-color: #ef4444; }
+    button.alarm-on { background: #92400e; border-color: var(--amber); color: #fef3c7; }
+    button.lidar-on { background: #14532d; border-color: var(--green); color: #bbf7d0; }
+
+    .slider-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin: 6px 0; font-size: 0.82rem; color: var(--muted);
+    }
+    .slider-row b { color: #f8fafc; }
+    input[type=range] { flex: 1; accent-color: var(--cyan); }
+
+    .kv {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+      background: var(--panel2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px; font-size: 0.8rem; margin-top: 8px;
+    }
+    .kv .item { display: flex; justify-content: space-between; gap: 6px; }
+    .kv .lbl { color: var(--muted); }
+    .kv .val { font-weight: 700; font-family: ui-monospace, monospace; color: #f8fafc; }
+
+    .toolbar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 10px; }
+    select, input[type=text] {
+      background: var(--panel2); color: #f8fafc; border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 0.8rem; font-weight: 600;
+    }
+    .btn-sm {
+      padding: 7px 11px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel2); color: #e2e8f0; font-weight: 700; font-size: 0.78rem;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .btn-sm:hover { border-color: var(--cyan); color: var(--cyan); }
+    .btn-sm.on { background: rgba(34, 197, 94, 0.16); border-color: var(--green); color: #bbf7d0; }
+    .btn-sm.warn { background: rgba(245, 158, 11, 0.16); border-color: var(--amber); color: #fde68a; }
+    .btn-sm.danger { background: rgba(239, 68, 68, 0.16); border-color: var(--red); color: #fca5a5; }
+
+    canvas#lidar {
+      width: 100%; max-width: 400px; aspect-ratio: 1 / 1; display: block;
+      margin: 0 auto; background: radial-gradient(circle, #0a1426 0%, #04070e 100%);
+      border: 1px solid var(--border); border-radius: 12px;
+    }
+
+    .cam-box {
+      position: relative; width: 100%; aspect-ratio: 4 / 3;
+      background: #050810; border: 1px solid var(--border); border-radius: 12px;
+      overflow: hidden; display: flex; align-items: center; justify-content: center; margin-bottom: 8px;
+    }
+    .cam-box img { width: 100%; height: 100%; object-fit: cover; display: none; }
+    .cam-box img.live { display: block; }
+    .cam-placeholder { text-align: center; padding: 16px; color: var(--muted); font-size: 0.82rem; line-height: 1.5; }
+
+    .alerts-list {
+      max-height: 175px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      margin-top: 8px; padding-right: 4px;
+    }
+    .alert-row {
+      display: flex; align-items: center; gap: 9px; background: var(--panel2);
+      border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 8px; padding: 6px 8px; font-size: 0.78rem;
+    }
+    .alert-row img { width: 58px; height: 44px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); }
+
+    .map-layout {
+      display: grid; grid-template-columns: minmax(280px, 1.4fr) minmax(260px, 1fr); gap: 14px;
+    }
+    @media (max-width: 900px) { .map-layout { grid-template-columns: 1fr; } }
+    canvas#mapCanvas {
+      width: 100%; height: 420px; display: block;
+      background: #060a14; border: 1px solid var(--border); border-radius: 12px; cursor: crosshair;
+    }
+    .wp-list {
+      max-height: 210px; overflow-y: auto; background: var(--panel2);
+      border: 1px solid var(--border); border-radius: 9px; padding: 8px;
+      font-size: 0.8rem; font-family: ui-monospace, monospace;
+    }
+    .wp-item { display: flex; justify-content: space-between; padding: 4px 6px; border-bottom: 1px solid rgba(36,50,74,0.5); }
+    .wp-item.curr { background: rgba(34, 197, 94, 0.18); color: #86efac; border-radius: 4px; }
+
+    .heatmap { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; max-width: 260px; margin: 6px auto; }
+    .cell { aspect-ratio: 1 / 1; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 0.64rem; font-weight: 700; }
+    .line-bits { display: flex; gap: 7px; justify-content: center; margin: 8px 0 4px; }
+    .bit {
+      width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 0.78rem; border: 1px solid var(--border); background: var(--panel2); color: var(--muted);
+    }
+    .bit.on { background: var(--green); color: #052e16; border-color: #86efac; }
+    .hint { font-size: 0.76rem; color: var(--muted); margin-top: 6px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <div class="title">OMNI AMR SECURITY &amp; PATROL — Pi 4 + ESP32 + YDLIDAR X4 + YOLO</div>
+        <div class="subtitle">Phím tắt: <code>W A S D</code> (tiến/lùi/trượt ngang), <code>Q E</code> (xoay), <code>Space</code> (E-STOP)</div>
+      </div>
+    </div>
+    <div class="status-row">
+      <span id="webStatus" class="pill ok">WebServer: Online</span>
+      <span id="espLink" class="pill">ESP32: Đang chờ...</span>
+      <span id="lidarBadge" class="pill">LiDAR: Tắt</span>
+      <span id="camBadge" class="pill">Camera: Chờ...</span>
+      <span id="personBadge" class="pill ok">An ninh: Bình thường</span>
+      <span id="tempBadge" class="pill">Nhiệt Max: -- °C</span>
+      <button class="estop-top" onclick="emergencyStop()">⛔ E-STOP</button>
+    </div>
+  </div>
+
+  <div id="personBanner" class="person-banner">
+    <span id="personBannerText">🚨 CẢNH BÁO AN NINH: PHÁT HIỆN NGƯỜI TRONG KHUNG HÌNH!</span>
+    <button class="btn-sm danger" onclick="toggleAlarm(true)">🔔 Kích còi ngay</button>
+  </div>
+
+  <div class="grid">
+    <!-- CARD 1: CONTROL & MODES -->
+    <div class="card">
+      <div class="card-hdr">
+        <h3>1. Điều Khiển Thủ Công &amp; Tự Động</h3>
+        <span class="tag" id="modeTag">THỦ CÔNG</span>
+      </div>
+
+      <div class="mode-bar">
+        <button id="mManual" class="mode-btn active" onclick="setMode('manual')">🎮 Thủ công</button>
+        <button id="mLine" class="mode-btn" onclick="setMode('auto_line')">〰️ Dò Line</button>
+        <button id="mAvoid" class="mode-btn" onclick="setMode('auto_avoid')">🤖 Tự hành LiDAR</button>
+        <button id="mPatrol" class="mode-btn" onclick="setMode('patrol')">🗺️ Tuần tra Bản đồ</button>
+      </div>
+
+      <div id="modeBanner" class="mode-banner"></div>
+      <div id="modeAlert" class="alert-inline"></div>
+
+      <div class="slider-row">
+        <span>Tốc độ dài: <b id="linVal">0.30</b> m/s</span>
+        <input id="linSp" type="range" min="0.10" max="0.80" step="0.05" value="0.30" oninput="linVal.textContent=(+this.value).toFixed(2)" />
+      </div>
+      <div class="slider-row">
+        <span>Tốc độ xoay: <b id="angVal">0.80</b> rad/s</span>
+        <input id="angSp" type="range" min="0.20" max="2.00" step="0.10" value="0.80" oninput="angVal.textContent=(+this.value).toFixed(2)" />
+      </div>
+
+      <div id="drivePad" class="pad">
+        <button class="ctrl" data-c="1,1,0">↖ Tiến-Trái</button>
+        <button class="ctrl" data-c="1,0,0">↑ Tiến (W)</button>
+        <button class="ctrl" data-c="1,-1,0">↗ Tiến-Phải</button>
+        <button class="ctrl" data-c="0,1,0">← Trượt Trái (A)</button>
+        <button class="ctrl stop" onclick="emergencyStop()">■ DỪNG (Space)</button>
+        <button class="ctrl" data-c="0,-1,0">→ Trượt Phải (D)</button>
+        <button class="ctrl" data-c="-1,1,0">↙ Lùi-Trái</button>
+        <button class="ctrl" data-c="-1,0,0">↓ Lùi (S)</button>
+        <button class="ctrl" data-c="-1,-1,0">↘ Lùi-Phải</button>
+        <button class="ctrl" data-c="0,0,1">↺ Xoay Trái (Q)</button>
+        <button id="alarmBtn" class="ctrl" onclick="toggleAlarm()">🔔 Còi: TẮT</button>
+        <button class="ctrl" data-c="0,0,-1">↻ Xoay Phải (E)</button>
+      </div>
+
+      <div class="kv">
+        <div class="item"><span class="lbl">Vị trí (X, Y)</span><span class="val"><span id="ox">0.00</span>, <span id="oy">0.00</span>m</span></div>
+        <div class="item"><span class="lbl">Góc Yaw</span><span class="val"><span id="oyaw">0.0</span>°</span></div>
+        <div class="item"><span class="lbl">Vận tốc (vx, vy)</span><span class="val" id="ovel">0.00, 0.00</span></div>
+        <div class="item"><span class="lbl">Xoay (wz)</span><span class="val" id="owz">0.00</span></div>
+      </div>
+
+      <div class="card-hdr" style="margin-top:12px;">
+        <h3>Nhiệt AMG8833 (8×8) &amp; Line 5 kênh</h3>
+        <span class="tag"><span id="tmax">--</span>°C max</span>
+      </div>
+      <div id="heatmap" class="heatmap"></div>
+      <div class="line-bits">
+        <div class="bit" id="b0">S1</div><div class="bit" id="b1">S2</div><div class="bit" id="b2">S3</div><div class="bit" id="b3">S4</div><div class="bit" id="b4">S5</div>
+      </div>
+    </div>
+
+    <!-- CARD 2: CAMERA + YOLO PERSON DETECTION & ALERTS -->
+    <div class="card">
+      <div class="card-hdr">
+        <h3>2. Camera Pi Live &amp; Nhận Diện Người (AI)</h3>
+        <span class="tag" id="detTag">YOLO</span>
+      </div>
+
+      <div class="cam-box">
+        <img id="camImg" alt="Camera Pi Live Stream" />
+        <div id="camPlaceholder" class="cam-placeholder">
+          <div style="font-size:1.5rem;margin-bottom:6px;">📷</div>
+          <div id="camStatusText">Đang dò Camera Pi (/dev/video0)...</div>
+          <div class="hint">Hỗ trợ Camera CSI (cần reboot Pi sau khi cắm cáp) hoặc Webcam USB.</div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button id="visionBtn" class="btn-sm on" onclick="toggleVision()">👁️ AI Nhận diện: BẬT</button>
+        <button id="autoAlarmBtn" class="btn-sm on" onclick="toggleAutoAlarm()">🔔 Tự còi khi thấy người: BẬT</button>
+        <a class="btn-sm" href="/api/camera/snapshot.jpg" target="_blank" download="omni_snapshot.jpg">📸 Chụp ảnh</a>
+      </div>
+      <div class="hint" id="camDetail">Nguồn: Chưa kết nối | Suy luận: -- ms</div>
+
+      <div class="card-hdr" style="margin-top:10px;">
+        <h3>Nhật ký Cảnh báo Phát hiện Người</h3>
+        <button class="btn-sm danger" onclick="clearAlerts()">🗑️ Xóa log</button>
+      </div>
+      <div id="alertsList" class="alerts-list">
+        <div class="hint">Chưa có cảnh báo phát hiện người nào.</div>
+      </div>
+    </div>
+
+    <!-- CARD 3: LIDAR 360 OUTPUT -->
+    <div class="card">
+      <div class="card-hdr">
+        <h3>3. Output LiDAR 360° (YDLIDAR X4 — /scan)</h3>
+        <span class="tag" id="lidarHzTag">0.0 Hz</span>
+      </div>
+
+      <div class="toolbar">
+        <button id="lidarBtn" class="ctrl" style="flex:1;padding:10px;" onclick="toggleLidar()">🔄 Quay LiDAR: ĐANG TẮT</button>
+        <select id="lidarRange" title="Phạm vi hiển thị Radar">
+          <option value="2">2m</option>
+          <option value="4" selected>4m</option>
+          <option value="8">8m</option>
+          <option value="12">12m</option>
+        </select>
+      </div>
+
+      <canvas id="lidar" width="400" height="400"></canvas>
+
+      <div class="kv">
+        <div class="item"><span class="lbl">Số điểm quét</span><span class="val" id="scanCount">0 pts</span></div>
+        <div class="item"><span class="lbl">Gần nhất</span><span class="val" id="scanNearest">--</span></div>
+        <div class="item"><span class="lbl">Trước / Sau</span><span class="val" id="scanFB">-- / --</span></div>
+        <div class="item"><span class="lbl">Trái / Phải</span><span class="val" id="scanLR">-- / --</span></div>
+      </div>
+      <div class="hint" id="scanInfo">Đỏ (&lt;0.45m) · Vàng (&lt;0.90m) · Xanh (&gt;0.90m).</div>
+    </div>
+
+    <!-- CARD 4: 2D SLAM MAP & WAYPOINT PATROL -->
+    <div class="card wide">
+      <div class="card-hdr">
+        <h3>4. Bản Đồ 2D (SLAM) &amp; Thiết Lập Lộ Trình Tuần Tra</h3>
+        <span class="tag" id="patrolTag">CHỜ LỘ TRÌNH</span>
+      </div>
+
+      <div class="toolbar">
+        <button id="slamBtn" class="btn-sm" onclick="toggleSlam()">🗺️ Bật Quét Bản Đồ (SLAM)</button>
+        <input id="mapNameInput" type="text" value="my_map" placeholder="Tên bản đồ..." style="width:140px;" />
+        <button class="btn-sm" onclick="saveMap()">💾 Lưu Bản Đồ</button>
+        <select id="savedMapsSel"><option value="">-- Chọn bản đồ đã lưu --</option></select>
+        <button class="btn-sm" onclick="loadMap()">📂 Tải Bản Đồ</button>
+        <span id="mapMetaInfo" class="hint" style="margin:0;">Nguồn bản đồ: Chưa có (bật SLAM hoặc dùng lưới tọa độ trực tiếp)</span>
+      </div>
+
+      <div class="map-layout">
+        <div>
+          <canvas id="mapCanvas" width="700" height="420"></canvas>
+          <div class="hint">Nhấn trực tiếp lên bản đồ 2D để đặt các điểm tuần tra <b>P1, P2, P3...</b> (Chấm xanh lá = Robot hiện tại).</div>
+        </div>
+
+        <div>
+          <div class="toolbar">
+            <button id="addHereBtn" class="btn-sm" onclick="addRobotWaypoint()">➕ Thêm vị trí Robot</button>
+            <button class="btn-sm" onclick="popWaypoint()">↩️ Xóa điểm cuối</button>
+            <button class="btn-sm danger" onclick="clearWaypoints()">🗑️ Xóa hết</button>
+          </div>
+          <div class="toolbar">
+            <label style="font-size:0.82rem;display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="loopChk" type="checkbox" checked onchange="syncWaypoints()" /> 🔁 Lặp lại vòng tuần tra
+            </label>
+          </div>
+          <div class="toolbar">
+            <button id="patrolStartBtn" class="btn-sm on" style="flex:1;justify-content:center;padding:10px;" onclick="startPatrol()">▶ Bắt đầu Tuần tra</button>
+            <button class="btn-sm danger" style="padding:10px;" onclick="emergencyStop()">■ Dừng</button>
+          </div>
+
+          <div class="card-hdr" style="margin-top:6px;">
+            <h3>Danh sách điểm tuần tra (m)</h3>
+            <span class="tag" id="wpCountTag">0 điểm</span>
+          </div>
+          <div id="wpList" class="wp-list">Chưa có điểm nào. Hãy click lên bản đồ 2D bên trái.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let holdTimer = null;
+  let alarmOn = false;
+  let lidarOn = false;
+  let lidarBusy = false;
+  let slamOn = false;
+  let visionEnabled = true;
+  let autoAlarmPerson = true;
+  let currentMode = 'manual';
+  let camStreaming = false;
+  let waypoints = [];
+  let patrolIdx = 0;
+  let mapState = { map_version: 0, map_width: 0, map_height: 0, map_res: 0.05, origin_x: -5.0, origin_y: -5.0 };
+  let mapImage = new Image();
+  let mapImgVersion = -1;
+  let robotPose = { x: 0, y: 0, yaw: 0 };
+  let lastAlertsCount = -1;
+  const activeKeys = new Set();
+
+  function sendVel(kx, ky, kz) {
+    if (currentMode !== 'manual') return;
+    const lin = parseFloat(document.getElementById('linSp').value);
+    const ang = parseFloat(document.getElementById('angSp').value);
+    fetch(`/api/cmd?vx=${(kx*lin).toFixed(3)}&vy=${(ky*lin).toFixed(3)}&wz=${(kz*ang).toFixed(3)}`).catch(() => {});
+  }
+
+  function stopDriveOnly() {
+    if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
+    fetch('/api/cmd?vx=0&vy=0&wz=0').catch(() => {});
+  }
+
+  function emergencyStop() {
+    if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
+    activeKeys.clear();
+    fetch('/api/estop').then(r => r.json()).then(d => {
+      currentMode = d.mode || 'manual';
+      renderModeUI();
+    }).catch(() => {});
+  }
+
+  function setMode(mode) {
+    if (mode === 'patrol') { startPatrol(); return; }
+    const alertBox = document.getElementById('modeAlert');
+    alertBox.className = 'alert-inline';
+    const spd = parseFloat(document.getElementById('linSp').value).toFixed(2);
+    fetch(`/api/mode?mode=${encodeURIComponent(mode)}&speed=${spd}`)
+      .then(r => r.json())
+      .then(d => {
+        if (!d.ok) {
+          alertBox.textContent = d.error || 'Không thể chuyển chế độ';
+          alertBox.className = 'alert-inline show';
+        }
+        if (d.mode) currentMode = d.mode;
+        renderModeUI();
+      }).catch(() => {});
+  }
+
+  function renderModeUI() {
+    document.getElementById('mManual').className = currentMode === 'manual' ? 'mode-btn active' : 'mode-btn';
+    document.getElementById('mLine').className = currentMode === 'auto_line' ? 'mode-btn active auto' : 'mode-btn';
+    document.getElementById('mAvoid').className = currentMode === 'auto_avoid' ? 'mode-btn active auto' : 'mode-btn';
+    document.getElementById('mPatrol').className = currentMode === 'patrol' ? 'mode-btn active auto' : 'mode-btn';
+
+    const tag = document.getElementById('modeTag');
+    const pad = document.getElementById('drivePad');
+    const banner = document.getElementById('modeBanner');
+
+    if (currentMode === 'auto_line') {
+      tag.textContent = 'TỰ ĐỘNG DÒ LINE'; pad.className = 'pad disabled';
+      banner.textContent = '🤖 Đang chạy TỰ ĐỘNG DÒ LINE 5 kênh.'; banner.className = 'mode-banner show';
+    } else if (currentMode === 'auto_avoid') {
+      tag.textContent = 'TỰ HÀNH LIDAR'; pad.className = 'pad disabled';
+      banner.textContent = '🤖 Đang chạy TỰ HÀNH TRÁNH VẬT CẢN bằng LiDAR 360°.'; banner.className = 'mode-banner show';
+    } else if (currentMode === 'patrol') {
+      tag.textContent = 'TUẦN TRA BẢN ĐỒ'; pad.className = 'pad disabled';
+      banner.textContent = '🗺️ Đang TUẦN TRA LỘ TRÌNH trên bản đồ 2D (tự tránh vật cản & phát hiện người).'; banner.className = 'mode-banner show';
+    } else {
+      tag.textContent = 'THỦ CÔNG'; pad.className = 'pad'; banner.className = 'mode-banner';
+    }
+  }
+
+  document.querySelectorAll('button[data-c]').forEach(btn => {
+    const [kx, ky, kz] = btn.dataset.c.split(',').map(Number);
+    const start = (e) => {
+      e.preventDefault();
+      if (currentMode !== 'manual') return;
+      if (holdTimer) clearInterval(holdTimer);
+      btn.classList.add('pressed');
+      sendVel(kx, ky, kz);
+      holdTimer = setInterval(() => sendVel(kx, ky, kz), 160);
+    };
+    const end = () => { btn.classList.remove('pressed'); if (currentMode === 'manual') stopDriveOnly(); };
+    btn.addEventListener('mousedown', start);
+    btn.addEventListener('touchstart', start, { passive: false });
+    btn.addEventListener('mouseup', end);
+    btn.addEventListener('mouseleave', end);
+    btn.addEventListener('touchend', end);
+    btn.addEventListener('touchcancel', end);
+  });
+
+  function updateKeyDrive() {
+    if (currentMode !== 'manual') return;
+    let kx = 0, ky = 0, kz = 0;
+    if (activeKeys.has('w')) kx += 1; if (activeKeys.has('s')) kx -= 1;
+    if (activeKeys.has('a')) ky += 1; if (activeKeys.has('d')) ky -= 1;
+    if (activeKeys.has('q')) kz += 1; if (activeKeys.has('e')) kz -= 1;
+    if (kx === 0 && ky === 0 && kz === 0) stopDriveOnly(); else sendVel(kx, ky, kz);
+  }
+  window.addEventListener('keydown', (e) => {
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    const k = e.key.toLowerCase();
+    if (k === ' ') { e.preventDefault(); emergencyStop(); return; }
+    if (currentMode !== 'manual') return;
+    if ('wasdqe'.includes(k) && !activeKeys.has(k)) {
+      activeKeys.add(k); updateKeyDrive();
+      if (!holdTimer) holdTimer = setInterval(updateKeyDrive, 160);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if (activeKeys.has(k)) { activeKeys.delete(k); updateKeyDrive(); }
+  });
+
+  function toggleAlarm(forceVal) {
+    const target = (forceVal !== undefined) ? forceVal : !alarmOn;
+    fetch(`/api/alarm?on=${target ? 1 : 0}`).then(r => r.json()).then(d => { alarmOn = d.alarm; renderAlarmBtn(); }).catch(() => {});
+  }
+  function renderAlarmBtn() {
+    const btn = document.getElementById('alarmBtn');
+    btn.textContent = alarmOn ? '🔔 Còi: BẬT' : '🔔 Còi: TẮT';
+    btn.className = alarmOn ? 'ctrl alarm-on' : 'ctrl';
+  }
+
+  function toggleLidar() {
+    if (lidarBusy) return;
+    lidarBusy = true;
+    const targetOn = !lidarOn;
+    document.getElementById('lidarBtn').textContent = targetOn ? '⏳ Đang bật LiDAR...' : '⏳ Đang dừng LiDAR...';
+    fetch(`/api/lidar?on=${targetOn ? 1 : 0}`).then(r => r.json()).then(d => {
+      lidarOn = !!d.lidar_on;
+      renderLidarBtn(d.lidar_status || (lidarOn ? 'starting' : 'stopped'));
+    }).catch(() => {}).finally(() => { lidarBusy = false; });
+  }
+  function renderLidarBtn(status) {
+    const btn = document.getElementById('lidarBtn'), badge = document.getElementById('lidarBadge');
+    if (status === 'running') {
+      if (!lidarBusy) { btn.textContent = '🟢 LiDAR: ĐANG QUAY (Bấm để dừng)'; btn.className = 'ctrl lidar-on'; }
+      badge.textContent = 'LiDAR: Đang quét'; badge.className = 'pill ok';
+    } else if (status === 'starting') {
+      if (!lidarBusy) { btn.textContent = '⏳ LiDAR: ĐANG KHỞI ĐỘNG...'; btn.className = 'ctrl lidar-on'; }
+      badge.textContent = 'LiDAR: Khởi động'; badge.className = 'pill warn';
+    } else if (status === 'error') {
+      if (!lidarBusy) { btn.textContent = '⚠️ LiDAR: LỖI KHỞI ĐỘNG (Thử lại)'; btn.className = 'ctrl stop'; }
+      badge.textContent = 'LiDAR: Lỗi'; badge.className = 'pill bad';
+    } else {
+      if (!lidarBusy) { btn.textContent = '🔄 Quay LiDAR: ĐANG TẮT (Bấm để quay)'; btn.className = 'ctrl'; }
+      badge.textContent = 'LiDAR: Tắt'; badge.className = 'pill';
+    }
+  }
+
+  // Vision & Alerts
+  function toggleVision() {
+    fetch(`/api/vision?enabled=${visionEnabled ? 0 : 1}&auto_alarm=${autoAlarmPerson ? 1 : 0}`)
+      .then(r => r.json()).catch(() => {});
+  }
+  function toggleAutoAlarm() {
+    fetch(`/api/vision?enabled=${visionEnabled ? 1 : 0}&auto_alarm=${autoAlarmPerson ? 0 : 1}`)
+      .then(r => r.json()).catch(() => {});
+  }
+  function refreshAlerts() {
+    fetch('/api/alerts').then(r => r.json()).then(d => {
+      const el = document.getElementById('alertsList');
+      const items = d.alerts || [];
+      if (!items.length) { el.innerHTML = '<div class="hint">Chưa có cảnh báo phát hiện người nào.</div>'; return; }
+      el.innerHTML = items.map(a => `
+        <div class="alert-row">
+          <a href="${a.image_url}" target="_blank"><img src="${a.image_url}" alt="alert" /></a>
+          <div>
+            <div><b>🚨 Phát hiện ${a.count} người</b> (${a.conf}%)</div>
+            <div class="hint" style="margin:2px 0 0;">🕒 ${a.time} · 📍 (${a.x}, ${a.y})</div>
+          </div>
+        </div>
+      `).join('');
+    }).catch(() => {});
+  }
+  function clearAlerts() { fetch('/api/alerts/clear').then(() => refreshAlerts()).catch(() => {}); }
+
+  // SLAM & Map Patrol
+  function toggleSlam() {
+    fetch(`/api/slam?on=${slamOn ? 0 : 1}`).then(r => r.json()).catch(() => {});
+  }
+  function saveMap() {
+    const nm = document.getElementById('mapNameInput').value || 'my_map';
+    fetch(`/api/map/save?name=${encodeURIComponent(nm)}`).then(r => r.json()).then(d => {
+      alert(d.ok ? `Đã lưu bản đồ "${d.name}" thành công!` : (d.error || 'Lỗi lưu bản đồ'));
+    }).catch(() => {});
+  }
+  function loadMap() {
+    const nm = document.getElementById('savedMapsSel').value;
+    if (!nm) return;
+    fetch(`/api/map/load?name=${encodeURIComponent(nm)}`).then(r => r.json()).then(d => {
+      if (!d.ok) alert(d.error || 'Không tải được bản đồ');
+    }).catch(() => {});
+  }
+
+  function syncWaypoints() {
+    const loop = document.getElementById('loopChk').checked ? 1 : 0;
+    fetch('/api/patrol/waypoints', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waypoints, loop: !!loop }),
+    }).catch(() => {});
+    renderWaypointList();
+  }
+  function addRobotWaypoint() {
+    waypoints.push({ x: +robotPose.x.toFixed(2), y: +robotPose.y.toFixed(2) });
+    syncWaypoints();
+  }
+  function popWaypoint() { waypoints.pop(); syncWaypoints(); }
+  function clearWaypoints() { waypoints = []; syncWaypoints(); }
+
+  function startPatrol() {
+    const alertBox = document.getElementById('modeAlert');
+    alertBox.className = 'alert-inline';
+    const loop = document.getElementById('loopChk').checked;
+    const spd = parseFloat(document.getElementById('linSp').value) || 0.24;
+    fetch('/api/patrol/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waypoints, loop, speed: spd }),
+    }).then(r => r.json()).then(d => {
+      if (!d.ok) {
+        alertBox.textContent = d.error || 'Không thể bắt đầu tuần tra';
+        alertBox.className = 'alert-inline show';
+      } else {
+        currentMode = 'patrol';
+        renderModeUI();
+      }
+    }).catch(() => {});
+  }
+
+  function renderWaypointList() {
+    document.getElementById('wpCountTag').textContent = `${waypoints.length} điểm`;
+    const list = document.getElementById('wpList');
+    if (!waypoints.length) {
+      list.innerHTML = 'Chưa có điểm nào. Hãy click lên bản đồ 2D bên trái.';
+      return;
+    }
+    list.innerHTML = waypoints.map((w, i) => `
+      <div class="wp-item ${currentMode === 'patrol' && i === patrolIdx ? 'curr' : ''}">
+        <span><b>P${i + 1}</b></span>
+        <span>x=${w.x.toFixed(2)}m, y=${w.y.toFixed(2)}m</span>
+      </div>
+    `).join('');
+  }
+
+  function getMapTransform(canvas) {
+    const cw = canvas.width, ch = canvas.height;
+    if (mapState.map_width > 0 && mapState.map_height > 0) {
+      const mw = mapState.map_width * mapState.map_res;
+      const mh = mapState.map_height * mapState.map_res;
+      const scale = Math.min((cw - 24) / mw, (ch - 24) / mh);
+      const drawW = mw * scale, drawH = mh * scale;
+      const offX = (cw - drawW) / 2, offY = (ch - drawH) / 2;
+      return {
+        hasImg: true, scale, drawW, drawH, offX, offY,
+        ox: mapState.origin_x, oy: mapState.origin_y, mw, mh,
+        worldToCanvas: (wx, wy) => [
+          offX + (wx - mapState.origin_x) * scale,
+          offY + drawH - (wy - mapState.origin_y) * scale,
+        ],
+        canvasToWorld: (cx, cy) => [
+          mapState.origin_x + (cx - offX) / scale,
+          mapState.origin_y + (offY + drawH - cy) / scale,
+        ],
+      };
+    }
+    // Fallback metric grid centered at (0,0) +/- 5m
+    const viewMeters = 10.0;
+    const scale = Math.min(cw, ch) / viewMeters;
+    return {
+      hasImg: false, scale, offX: cw / 2, offY: ch / 2,
+      worldToCanvas: (wx, wy) => [cw / 2 + wx * scale, ch / 2 - wy * scale],
+      canvasToWorld: (cx, cy) => [(cx - cw / 2) / scale, (ch / 2 - cy) / scale],
+    };
+  }
+
+  document.getElementById('mapCanvas').addEventListener('click', (e) => {
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const tf = getMapTransform(canvas);
+    const [wx, wy] = tf.canvasToWorld(cx, cy);
+    waypoints.push({ x: +wx.toFixed(2), y: +wy.toFixed(2) });
+    syncWaypoints();
+  });
+
+  function drawMap2D() {
+    const canvas = document.getElementById('mapCanvas');
+    const ctx = canvas.getContext('2d');
+    const cw = canvas.width, ch = canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
+
+    const tf = getMapTransform(canvas);
+    if (tf.hasImg && mapImage.complete && mapImage.naturalWidth > 0) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(mapImage, tf.offX, tf.offY, tf.drawW, tf.drawH);
+    } else {
+      ctx.strokeStyle = '#142033';
+      ctx.lineWidth = 1;
+      for (let m = -8; m <= 8; m++) {
+        const [gx, _] = tf.worldToCanvas(m, 0);
+        const [__, gy] = tf.worldToCanvas(0, m);
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, ch); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke();
+      }
+      const [ox, oy] = tf.worldToCanvas(0, 0);
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath(); ctx.moveTo(ox - 12, oy); ctx.lineTo(ox + 12, oy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ox, oy - 12); ctx.lineTo(ox, oy + 12); ctx.stroke();
+    }
+
+    // Patrol polyline & waypoints
+    if (waypoints.length > 0) {
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      waypoints.forEach((w, i) => {
+        const [px, py] = tf.worldToCanvas(w.x, w.y);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      if (document.getElementById('loopChk').checked && waypoints.length > 2) {
+        const [px0, py0] = tf.worldToCanvas(waypoints[0].x, waypoints[0].y);
+        ctx.lineTo(px0, py0);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      waypoints.forEach((w, i) => {
+        const [px, py] = tf.worldToCanvas(w.x, w.y);
+        const isCurr = currentMode === 'patrol' && i === patrolIdx;
+        ctx.fillStyle = isCurr ? '#22c55e' : '#facc15';
+        ctx.beginPath(); ctx.arc(px, py, isCurr ? 8 : 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(`P${i + 1}`, px + 9, py - 6);
+      });
+    }
+
+    // Robot pose marker
+    const [rx, ry] = tf.worldToCanvas(robotPose.x, robotPose.y);
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(-robotPose.yaw);
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.moveTo(11, 0); ctx.lineTo(-8, -7); ctx.lineTo(-5, 0); ctx.lineTo(-8, 7);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.restore();
+  }
+
+  // Heatmap init
+  const hm = document.getElementById('heatmap');
+  for (let i = 0; i < 64; i++) {
+    const c = document.createElement('div');
+    c.className = 'cell'; c.textContent = '--'; c.style.background = '#1e293b'; c.style.color = '#94a3b8';
+    hm.appendChild(c);
+  }
+  function tempToColor(t) {
+    const ratio = Math.max(0, Math.min(1, (t - 22) / 28));
+    const r = Math.round(ratio < 0.5 ? ratio * 2 * 255 : 255);
+    const g = Math.round(ratio < 0.5 ? 160 + ratio * 2 * 95 : 255 - (ratio - 0.5) * 2 * 210);
+    const b = Math.round(ratio < 0.5 ? 255 - ratio * 2 * 200 : 30);
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function drawLidar(points) {
+    const canvas = document.getElementById('lidar');
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2;
+    const maxRange = parseFloat(document.getElementById('lidarRange').value) || 4.0;
+    const scale = (w * 0.44) / maxRange;
+    ctx.clearRect(0, 0, w, h);
+
+    const stepRing = maxRange <= 4 ? 1 : 2;
+    ctx.font = '11px monospace';
+    for (let r = stepRing; r <= maxRange; r += stepRing) {
+      ctx.strokeStyle = r === maxRange ? '#334155' : '#172236';
+      ctx.beginPath(); ctx.arc(cx, cy, r * scale, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#64748b'; ctx.fillText(`${r}m`, cx + 4, cy - r * scale + 12);
+    }
+    ctx.strokeStyle = '#172236';
+    ctx.beginPath(); ctx.moveTo(cx, 10); ctx.lineTo(cx, h - 10); ctx.moveTo(10, cy); ctx.lineTo(w - 10, cy); ctx.stroke();
+    ctx.fillStyle = '#22c55e'; ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - 20); ctx.stroke();
+
+    for (let i = 0; i < points.length; i++) {
+      const rx = points[i][0], ry = points[i][1], dist = Math.hypot(rx, ry);
+      if (dist > maxRange) continue;
+      const px = cx - ry * scale, py = cy - rx * scale;
+      ctx.fillStyle = dist < 0.45 ? '#ef4444' : (dist < 0.90 ? '#facc15' : '#38bdf8');
+      ctx.fillRect(px - 1.8, py - 1.8, 3.6, 3.6);
+    }
+  }
+  function fmtDist(v) { return (v === null || v === undefined || v > 50) ? '--' : `${v.toFixed(2)}m`; }
+
+  async function pollState() {
+    try {
+      const r = await fetch('/api/state');
+      const d = await r.json();
+      document.getElementById('webStatus').textContent = 'WebServer: Online';
+      document.getElementById('webStatus').className = 'pill ok';
+
+      const elLink = document.getElementById('espLink');
+      if (d.esp32_link === 'serial') { elLink.textContent = 'ESP32: USB Vật Lý'; elLink.className = 'pill ok'; }
+      else if (d.esp32_link === 'wifi') { elLink.textContent = 'ESP32: Wi-Fi IP'; elLink.className = 'pill warn'; }
+      else { elLink.textContent = 'ESP32: Mất kết nối'; elLink.className = 'pill bad'; }
+
+      if (d.mode && d.mode !== currentMode) { currentMode = d.mode; renderModeUI(); }
+
+      robotPose = { x: d.map_x ?? d.x, y: d.map_y ?? d.y, yaw: d.map_yaw ?? d.yaw };
+      document.getElementById('ox').textContent = robotPose.x.toFixed(2);
+      document.getElementById('oy').textContent = robotPose.y.toFixed(2);
+      document.getElementById('oyaw').textContent = (robotPose.yaw * 180 / Math.PI).toFixed(1);
+      document.getElementById('ovel').textContent = `${d.vx.toFixed(2)}, ${d.vy.toFixed(2)}`;
+      document.getElementById('owz').textContent = `${d.wz.toFixed(2)}`;
+
+      alarmOn = d.alarm; renderAlarmBtn();
+
+      document.getElementById('tmax').textContent = d.max_temp.toFixed(1);
+      const tb = document.getElementById('tempBadge');
+      tb.textContent = `Nhiệt Max: ${d.max_temp.toFixed(1)} °C`;
+      tb.className = d.max_temp >= 45 ? 'pill bad' : 'pill';
+
+      const cells = document.getElementById('heatmap').children;
+      if (d.thermal && d.thermal.length === 64) {
+        for (let i = 0; i < 64; i++) {
+          cells[i].style.background = tempToColor(d.thermal[i]);
+          cells[i].style.color = '#0f172a';
+          cells[i].textContent = Math.round(d.thermal[i]);
+        }
+      }
+      for (let i = 0; i < 5; i++) {
+        document.getElementById('b' + i).className = ((d.line_mask >> i) & 1) ? 'bit on' : 'bit';
+      }
+
+      // LiDAR
+      lidarOn = !!d.lidar_on;
+      renderLidarBtn(d.lidar_status || (lidarOn ? 'running' : 'stopped'));
+      drawLidar(d.scan_pts || []);
+      document.getElementById('lidarHzTag').textContent = `${(d.scan_hz || 0).toFixed(1)} Hz`;
+      document.getElementById('scanCount').textContent = `${d.scan_total || 0} pts`;
+      document.getElementById('scanNearest').textContent = d.scan_nearest ? `${d.scan_nearest.toFixed(2)}m @ ${d.scan_nearest_deg}°` : '--';
+      if (d.scan_sectors) {
+        document.getElementById('scanFB').textContent = `${fmtDist(d.scan_sectors.front)} / ${fmtDist(d.scan_sectors.rear)}`;
+        document.getElementById('scanLR').textContent = `${fmtDist(d.scan_sectors.left)} / ${fmtDist(d.scan_sectors.right)}`;
+      }
+      if (d.lidar_status === 'error' && d.lidar_msg) {
+        document.getElementById('scanInfo').textContent = `⚠️ Lỗi LiDAR: ${d.lidar_msg}`;
+      }
+
+      // Camera & YOLO Person Detection
+      const camImg = document.getElementById('camImg'), camPh = document.getElementById('camPlaceholder');
+      const camBadge = document.getElementById('camBadge');
+      if (d.cam_ok) {
+        if (!camStreaming) { camImg.src = '/api/camera.mjpg?t=' + Date.now(); camImg.className = 'live'; camPh.style.display = 'none'; camStreaming = true; }
+        camBadge.textContent = `Camera: ${d.cam_fps || 0} FPS`; camBadge.className = 'pill ok';
+        document.getElementById('camDetail').textContent = `Nguồn: ${d.cam_source} | AI: ${d.detector_name} (${d.infer_ms || 0} ms)`;
+      } else {
+        if (camStreaming) { camImg.removeAttribute('src'); camImg.className = ''; camPh.style.display = 'block'; camStreaming = false; }
+        camBadge.textContent = 'Camera: Chưa cắm'; camBadge.className = 'pill warn';
+        document.getElementById('camStatusText').textContent = d.cam_msg || 'Chưa nhận Camera Pi (/dev/video0)';
+        document.getElementById('camDetail').textContent = `Nguồn: Chưa kết nối | AI sẵn sàng: ${d.detector_name || 'YOLO'}`;
+      }
+
+      visionEnabled = !!d.vision_enabled;
+      autoAlarmPerson = !!d.auto_alarm_on_person;
+      document.getElementById('detTag').textContent = d.detector_name || 'YOLO';
+      document.getElementById('visionBtn').className = visionEnabled ? 'btn-sm on' : 'btn-sm';
+      document.getElementById('visionBtn').textContent = visionEnabled ? '👁️ AI Nhận diện: BẬT' : '👁️ AI Nhận diện: TẮT';
+      document.getElementById('autoAlarmBtn').className = autoAlarmPerson ? 'btn-sm on' : 'btn-sm';
+      document.getElementById('autoAlarmBtn').textContent = autoAlarmPerson ? '🔔 Tự còi khi thấy người: BẬT' : '🔔 Tự còi khi thấy người: TẮT';
+
+      const pb = document.getElementById('personBadge'), pbanner = document.getElementById('personBanner');
+      if (d.person_detected) {
+        pb.textContent = `🚨 CÓ NGƯỜI (${d.person_count})`; pb.className = 'pill bad';
+        document.getElementById('personBannerText').textContent =
+          `🚨 CẢNH BÁO AN NINH: PHÁT HIỆN ${d.person_count} NGƯỜI (${Math.round((d.person_max_conf||0)*100)}%) TẠI (${robotPose.x.toFixed(2)}, ${robotPose.y.toFixed(2)})!`;
+        pbanner.className = 'person-banner show';
+      } else {
+        pb.textContent = 'An ninh: Bình thường'; pb.className = 'pill ok';
+        pbanner.className = 'person-banner';
+      }
+      if (d.alerts_count !== lastAlertsCount) { lastAlertsCount = d.alerts_count; refreshAlerts(); }
+
+      // Map & Patrol
+      slamOn = !!d.slam_on;
+      const slamBtn = document.getElementById('slamBtn');
+      slamBtn.className = slamOn ? 'btn-sm on' : 'btn-sm';
+      slamBtn.textContent = slamOn ? '🟢 SLAM: ĐANG QUÉT (Bấm để dừng)' : '🗺️ Bật Quét Bản Đồ (SLAM)';
+
+      const sel = document.getElementById('savedMapsSel');
+      const curSel = sel.value;
+      const maps = d.saved_maps || [];
+      if (sel.options.length !== maps.length + 1) {
+        sel.innerHTML = '<option value="">-- Chọn bản đồ đã lưu --</option>' +
+          maps.map(m => `<option value="${m}">${m}</option>`).join('');
+        if (maps.includes(curSel)) sel.value = curSel;
+      }
+
+      mapState = d;
+      if (d.map_version > 0 && d.map_version !== mapImgVersion) {
+        mapImgVersion = d.map_version;
+        mapImage.src = `/api/map.png?v=${d.map_version}`;
+      }
+      document.getElementById('mapMetaInfo').textContent = d.map_width > 0
+        ? `Nguồn: ${d.map_source} (${d.map_width}×${d.map_height}, ${(d.map_res*100).toFixed(0)}cm/ô)`
+        : 'Nguồn: Lưới tọa độ trực tiếp (bật SLAM để quét tường)';
+
+      if (d.patrol_idx !== undefined) patrolIdx = d.patrol_idx;
+      document.getElementById('patrolTag').textContent =
+        d.patrol_active ? (d.patrol_status === 'avoiding' ? 'ĐANG NÉ VẬT CẢN' : `ĐI TỚI P${patrolIdx + 1}`) : 'CHỜ LỘ TRÌNH';
+      if (d.waypoints && d.waypoints.length !== waypoints.length && !document.activeElement?.closest('#mapCanvas')) {
+        waypoints = d.waypoints;
+      }
+      renderWaypointList();
+      drawMap2D();
+    } catch (e) {
+      document.getElementById('webStatus').textContent = 'WebServer: Mất kết nối';
+      document.getElementById('webStatus').className = 'pill bad';
+    }
+  }
+
+  renderModeUI();
+  refreshAlerts();
+  setInterval(pollState, 180);
+  pollState();
+</script>
+</body>
+</html>

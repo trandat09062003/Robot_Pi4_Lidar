@@ -72,6 +72,10 @@ mkdir -p "$WS_DIR/src"
 if [ ! -d "$WS_DIR/src/ydlidar_ros2_driver" ]; then
     git clone -b humble https://github.com/YDLIDAR/ydlidar_ros2_driver.git "$WS_DIR/src/ydlidar_ros2_driver"
 fi
+if [ -f "$REPO_ROOT/scripts/ydlidar_dtr_fix.patch" ]; then
+    git -C "$WS_DIR/src/ydlidar_ros2_driver" apply --check "$REPO_ROOT/scripts/ydlidar_dtr_fix.patch" 2>/dev/null && \
+        git -C "$WS_DIR/src/ydlidar_ros2_driver" apply "$REPO_ROOT/scripts/ydlidar_dtr_fix.patch" || true
+fi
 
 echo "=========================================="
 echo " 6. Build ROS 2 Workspace (colcon build)"

@@ -1,392 +1,27 @@
 import json
 import math
+import os
+import signal
+import subprocess
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import rclpy
+from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Twist
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
+import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32, String
+from std_srvs.srv import Empty
+from tf2_ros import Buffer, TransformListener
 
-
-DASHBOARD_HTML = r"""<!DOCTYPE html>
-<html lang="vi">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Robot Omni — WebServer Điều Khiển & Giám Sát</title>
-  <style>
-    :root {
-      --bg: #0b1120; --panel: #162033; --panel2: #0f172a; --border: #334155;
-      --text: #e2e8f0; --muted: #94a3b8; --blue: #38bdf8; --green: #22c55e;
-      --red: #f87171; --yellow: #facc15;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
-      background: var(--bg); color: var(--text); padding: 14px;
-    }
-    .wrap { max-width: 1180px; margin: 0 auto; }
-    .topbar {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 10px; background: var(--panel); border: 1px solid var(--border);
-      border-radius: 12px; padding: 12px 16px; margin-bottom: 14px;
-    }
-    .title { font-size: 1.15rem; font-weight: 700; color: #f8fafc; }
-    .pill {
-      padding: 4px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 600;
-      background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.4); color: var(--blue);
-    }
-    .pill.ok { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.4); color: var(--green); }
-    .pill.bad { background: rgba(248,113,113,.14); border-color: rgba(248,113,113,.4); color: var(--red); }
-
-    .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px;
-    }
-    .card {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 12px; padding: 14px;
-    }
-    .card h3 { margin: 0 0 10px; font-size: 1rem; color: var(--blue); }
-
-    .pad {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0;
-    }
-    button.ctrl {
-      padding: 15px 8px; border-radius: 10px; border: 1px solid var(--border);
-      background: var(--panel2); color: #f8fafc; font-weight: 700; font-size: 0.92rem;
-      cursor: pointer; user-select: none; touch-action: none;
-    }
-    button.ctrl:active, button.ctrl.pressed { background: #0284c7; border-color: var(--blue); }
-    button.stop { background: #7f1d1d; border-color: #ef4444; }
-    button.stop:active { background: #dc2626; }
-    button.alarm-on { background: #b45309; border-color: var(--yellow); color: #fef08a; }
-
-    .slider-row {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 10px; margin: 8px 0; font-size: 0.9rem;
-    }
-    input[type=range] { flex: 1; }
-
-    canvas#lidar {
-      width: 100%; max-width: 380px; aspect-ratio: 1 / 1; display: block;
-      margin: 0 auto; background: #060a14; border: 1px solid var(--border); border-radius: 10px;
-    }
-    .heatmap {
-      display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px;
-      max-width: 300px; margin: 8px auto;
-    }
-    .cell {
-      aspect-ratio: 1 / 1; border-radius: 4px; display: flex; align-items: center;
-      justify-content: center; font-size: 0.68rem; font-weight: 700; color: #0f172a;
-    }
-    .line-bits { display: flex; gap: 8px; justify-content: center; margin: 10px 0; }
-    .bit {
-      width: 38px; height: 38px; border-radius: 8px; display: flex; align-items: center;
-      justify-content: center; font-weight: 700; border: 1px solid var(--border); background: var(--panel2);
-    }
-    .bit.on { background: var(--green); color: #052e16; border-color: #86efac; }
-    .kv {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-      background: var(--panel2); border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px; font-size: 0.88rem;
-    }
-    .hint { font-size: 0.8rem; color: var(--muted); margin-top: 8px; }
-  </style>
-</head>
-<body>
-<div class="wrap">
-  <div class="topbar">
-    <div>
-      <div class="title">Robot Omni 4 Bánh — WebServer Điều Khiển &amp; Giám Sát</div>
-      <div class="hint" style="margin:2px 0 0;">Hỗ trợ nhấn giữ cảm ứng hoặc phím bàn phím: <code>W A S D</code> (tiến/lùi/trượt ngang), <code>Q E</code> (xoay), <code>Space</code> (dừng)</div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <span id="webStatus" class="pill ok">WebServer: Online</span>
-      <span id="espLink" class="pill">ESP32: Đang chờ...</span>
-      <span id="tempBadge" class="pill">Nhiệt Max: -- °C</span>
-    </div>
-  </div>
-
-  <div class="grid">
-    <!-- CONTROL PAD -->
-    <div class="card">
-      <h3>1. Điều khiển Omni (8 hướng + Xoay)</h3>
-      <div class="slider-row">
-        <span>Tốc độ dài: <b id="linVal">0.30</b> m/s</span>
-        <input id="linSp" type="range" min="0.10" max="0.80" step="0.05" value="0.30" oninput="linVal.textContent=(+this.value).toFixed(2)" />
-      </div>
-      <div class="slider-row">
-        <span>Tốc độ xoay: <b id="angVal">0.80</b> rad/s</span>
-        <input id="angSp" type="range" min="0.20" max="2.00" step="0.10" value="0.80" oninput="angVal.textContent=(+this.value).toFixed(2)" />
-      </div>
-
-      <div class="pad">
-        <button class="ctrl" data-c="1,1,0">↖ Tiến-Trái</button>
-        <button class="ctrl" data-c="1,0,0">↑ Tiến (W)</button>
-        <button class="ctrl" data-c="1,-1,0">↗ Tiến-Phải</button>
-
-        <button class="ctrl" data-c="0,1,0">← Trượt Trái (A)</button>
-        <button class="ctrl stop" onclick="stopNow()">■ DỪNG (Space)</button>
-        <button class="ctrl" data-c="0,-1,0">→ Trượt Phải (D)</button>
-
-        <button class="ctrl" data-c="-1,1,0">↙ Lùi-Trái</button>
-        <button class="ctrl" data-c="-1,0,0">↓ Lùi (S)</button>
-        <button class="ctrl" data-c="-1,-1,0">↘ Lùi-Phải</button>
-
-        <button class="ctrl" data-c="0,0,1">↺ Xoay Trái (Q)</button>
-        <button id="alarmBtn" class="ctrl" onclick="toggleAlarm()">🔔 Còi: TẮT</button>
-        <button class="ctrl" data-c="0,0,-1">↻ Xoay Phải (E)</button>
-      </div>
-
-      <div class="kv">
-        <div>Vị trí X: <b id="ox">0.00</b> m</div>
-        <div>Vị trí Y: <b id="oy">0.00</b> m</div>
-        <div>Góc Yaw: <b id="oyaw">0.0</b>°</div>
-        <div>Vận tốc: <b id="ovel">0.00, 0.00</b></div>
-      </div>
-    </div>
-
-    <!-- LIDAR RADAR -->
-    <div class="card">
-      <h3>2. Radar Quét 360° (YDLIDAR X4 — /scan)</h3>
-      <canvas id="lidar" width="380" height="380"></canvas>
-      <div class="hint" id="scanInfo">Đang chờ dữ liệu /scan... (Vòng tròn ngoài = 4m, mũi tên = hướng đầu robot)</div>
-    </div>
-
-    <!-- THERMAL & LINE -->
-    <div class="card">
-      <h3>3. Camera Nhiệt AMG8833 (8×8) &amp; Dò Line</h3>
-      <div id="heatmap" class="heatmap"></div>
-      <div class="hint" style="text-align:center;">
-        Max: <b id="tmax">--</b> °C | Avg: <b id="tavg">--</b> °C
-      </div>
-      <h3 style="margin-top:14px;">Thanh cảm biến dò line 5 kênh</h3>
-      <div class="line-bits">
-        <div class="bit" id="b0">S1</div>
-        <div class="bit" id="b1">S2</div>
-        <div class="bit" id="b2">S3</div>
-        <div class="bit" id="b3">S4</div>
-        <div class="bit" id="b4">S5</div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script>
-  let holdTimer = null;
-  let alarmOn = false;
-  const activeKeys = new Set();
-
-  function sendVel(kx, ky, kz) {
-    const lin = parseFloat(document.getElementById('linSp').value);
-    const ang = parseFloat(document.getElementById('angSp').value);
-    const vx = (kx * lin).toFixed(3);
-    const vy = (ky * lin).toFixed(3);
-    const wz = (kz * ang).toFixed(3);
-    fetch(`/api/cmd?vx=${vx}&vy=${vy}&wz=${wz}`).catch(() => {});
-  }
-
-  function stopNow() {
-    if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
-    fetch('/api/cmd?vx=0&vy=0&wz=0').catch(() => {});
-  }
-
-  document.querySelectorAll('button[data-c]').forEach(btn => {
-    const [kx, ky, kz] = btn.dataset.c.split(',').map(Number);
-    const start = (e) => {
-      e.preventDefault();
-      if (holdTimer) clearInterval(holdTimer);
-      btn.classList.add('pressed');
-      sendVel(kx, ky, kz);
-      holdTimer = setInterval(() => sendVel(kx, ky, kz), 180);
-    };
-    const end = () => {
-      btn.classList.remove('pressed');
-      stopNow();
-    };
-    btn.addEventListener('mousedown', start);
-    btn.addEventListener('touchstart', start, { passive: false });
-    btn.addEventListener('mouseup', end);
-    btn.addEventListener('mouseleave', end);
-    btn.addEventListener('touchend', end);
-    btn.addEventListener('touchcancel', end);
-  });
-
-  function updateKeyDrive() {
-    let kx = 0, ky = 0, kz = 0;
-    if (activeKeys.has('w')) kx += 1;
-    if (activeKeys.has('s')) kx -= 1;
-    if (activeKeys.has('a')) ky += 1;
-    if (activeKeys.has('d')) ky -= 1;
-    if (activeKeys.has('q')) kz += 1;
-    if (activeKeys.has('e')) kz -= 1;
-    if (kx === 0 && ky === 0 && kz === 0) stopNow();
-    else sendVel(kx, ky, kz);
-  }
-
-  window.addEventListener('keydown', (e) => {
-    const k = e.key.toLowerCase();
-    if (k === ' ') { e.preventDefault(); activeKeys.clear(); stopNow(); return; }
-    if ('wasdqe'.includes(k) && !activeKeys.has(k)) {
-      activeKeys.add(k);
-      updateKeyDrive();
-      if (!holdTimer) holdTimer = setInterval(updateKeyDrive, 180);
-    }
-  });
-  window.addEventListener('keyup', (e) => {
-    const k = e.key.toLowerCase();
-    if (activeKeys.has(k)) {
-      activeKeys.delete(k);
-      updateKeyDrive();
-    }
-  });
-
-  function toggleAlarm() {
-    fetch(`/api/alarm?on=${alarmOn ? 0 : 1}`)
-      .then(r => r.json())
-      .then(d => { alarmOn = d.alarm; renderAlarmBtn(); })
-      .catch(() => {});
-  }
-
-  function renderAlarmBtn() {
-    const btn = document.getElementById('alarmBtn');
-    btn.textContent = alarmOn ? '🔔 Còi: BẬT' : '🔔 Còi: TẮT';
-    btn.className = alarmOn ? 'ctrl alarm-on' : 'ctrl';
-  }
-
-  // Init 64 heatmap cells
-  const hm = document.getElementById('heatmap');
-  for (let i = 0; i < 64; i++) {
-    const c = document.createElement('div');
-    c.className = 'cell';
-    c.textContent = '--';
-    c.style.background = '#1e293b';
-    c.style.color = '#94a3b8';
-    hm.appendChild(c);
-  }
-
-  function tempToColor(t) {
-    const ratio = Math.max(0, Math.min(1, (t - 22) / 28)); // 22°C -> 50°C
-    const r = Math.round(ratio < 0.5 ? ratio * 2 * 255 : 255);
-    const g = Math.round(ratio < 0.5 ? 160 + ratio * 2 * 95 : 255 - (ratio - 0.5) * 2 * 210);
-    const b = Math.round(ratio < 0.5 ? 255 - ratio * 2 * 200 : 30);
-    return `rgb(${r},${g},${b})`;
-  }
-
-  function drawLidar(points) {
-    const canvas = document.getElementById('lidar');
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width, h = canvas.height;
-    const cx = w / 2, cy = h / 2;
-    const maxRange = 4.0;
-    const scale = (w * 0.45) / maxRange;
-
-    ctx.clearRect(0, 0, w, h);
-
-    // Rings 1m..4m
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1;
-    for (let r = 1; r <= 4; r++) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    // Crosshair
-    ctx.beginPath();
-    ctx.moveTo(cx, 10); ctx.lineTo(cx, h - 10);
-    ctx.moveTo(10, cy); ctx.lineTo(w - 10, cy);
-    ctx.stroke();
-
-    // Robot center + forward arrow (+X is UP on radar)
-    ctx.fillStyle = '#22c55e';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx, cy - 22);
-    ctx.stroke();
-
-    // Laser points (ROS: +X forward -> UP, +Y left -> LEFT)
-    ctx.fillStyle = '#38bdf8';
-    for (let i = 0; i < points.length; i++) {
-      const px = cx - points[i][1] * scale;
-      const py = cy - points[i][0] * scale;
-      ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
-    }
-  }
-
-  async function pollState() {
-    try {
-      const r = await fetch('/api/state');
-      const d = await r.json();
-      document.getElementById('webStatus').textContent = 'WebServer: Online';
-      document.getElementById('webStatus').className = 'pill ok';
-
-      const elLink = document.getElementById('espLink');
-      if (d.esp32_link === 'serial') {
-        elLink.textContent = 'ESP32: USB Vật Lý';
-        elLink.className = 'pill ok';
-      } else if (d.esp32_link === 'wifi') {
-        elLink.textContent = 'ESP32: Wi-Fi IP';
-        elLink.className = 'pill';
-      } else {
-        elLink.textContent = 'ESP32: Mất kết nối';
-        elLink.className = 'pill bad';
-      }
-
-      document.getElementById('ox').textContent = d.x.toFixed(2);
-      document.getElementById('oy').textContent = d.y.toFixed(2);
-      document.getElementById('oyaw').textContent = (d.yaw * 180 / Math.PI).toFixed(1);
-      document.getElementById('ovel').textContent = `${d.vx.toFixed(2)}, ${d.vy.toFixed(2)}`;
-
-      alarmOn = d.alarm;
-      renderAlarmBtn();
-
-      document.getElementById('tmax').textContent = d.max_temp.toFixed(1);
-      document.getElementById('tavg').textContent = d.avg_temp.toFixed(1);
-      const tb = document.getElementById('tempBadge');
-      tb.textContent = `Nhiệt Max: ${d.max_temp.toFixed(1)} °C`;
-      tb.className = d.max_temp >= 45 ? 'pill bad' : 'pill';
-
-      const cells = document.getElementById('heatmap').children;
-      if (d.thermal && d.thermal.length === 64) {
-        for (let i = 0; i < 64; i++) {
-          const t = d.thermal[i];
-          cells[i].style.background = tempToColor(t);
-          cells[i].style.color = '#0f172a';
-          cells[i].textContent = Math.round(t);
-        }
-      }
-
-      for (let i = 0; i < 5; i++) {
-        const el = document.getElementById('b' + i);
-        el.className = ((d.line_mask >> i) & 1) ? 'bit on' : 'bit';
-      }
-
-      drawLidar(d.scan_pts || []);
-      document.getElementById('scanInfo').textContent =
-        `Số điểm LiDAR hiển thị: ${(d.scan_pts || []).length} điểm (Vòng ngoài = 4m)`;
-    } catch (e) {
-      document.getElementById('webStatus').textContent = 'WebServer: Mất kết nối';
-      document.getElementById('webStatus').className = 'pill bad';
-    }
-  }
-
-  setInterval(pollState, 180);
-  pollState();
-</script>
-</body>
-</html>
-"""
+from omni_robot.map_patrol import MapPatrolManager
+from omni_robot.vision_detector import CameraVisionManager
 
 
 class WebDashboardNode(Node):
@@ -398,9 +33,31 @@ class WebDashboardNode(Node):
         self.host = str(self.get_parameter('host').value)
         self.port = int(self.get_parameter('port').value)
 
+        pkg_share = get_package_share_directory('omni_robot')
+        self.html_path = os.path.join(pkg_share, 'web', 'dashboard.html')
+        self.lidar_params_file = os.path.join(pkg_share, 'config', 'ydlidar_x4.yaml')
+        slam_params_file = os.path.join(pkg_share, 'config', 'slam_toolbox.yaml')
+        models_dir = os.path.join(pkg_share, 'models')
+
+        # Persistent writable directories for saved maps & alert snapshots
+        ws_omni_dir = os.path.expanduser('~/Downloads/Robot_Pi4_Lidar/ros2_ws/src/omni_robot')
+        maps_dir = os.path.join(ws_omni_dir, 'maps') if os.path.isdir(ws_omni_dir) else os.path.expanduser('~/.omni_robot/maps')
+        alerts_dir = os.path.join(ws_omni_dir, 'alerts') if os.path.isdir(ws_omni_dir) else os.path.expanduser('~/.omni_robot/alerts')
+
         self.lock = threading.Lock()
+        self.lidar_lock = threading.Lock()
+        self.lidar_proc = None
+        self.last_scan_time = 0.0
+        self.prev_scan_cb_time = 0.0
+        self.scan_hz = 0.0
+
+        self.mode = 'manual'
+        self.auto_speed = 0.24
+        self.sectors = {'front': 99.0, 'rear': 99.0, 'left': 99.0, 'right': 99.0}
+
         self.state = {
             'x': 0.0, 'y': 0.0, 'yaw': 0.0,
+            'map_x': 0.0, 'map_y': 0.0, 'map_yaw': 0.0,
             'vx': 0.0, 'vy': 0.0, 'wz': 0.0,
             'max_temp': 0.0, 'avg_temp': 0.0,
             'thermal': [0.0] * 64,
@@ -408,6 +65,15 @@ class WebDashboardNode(Node):
             'alarm': False,
             'esp32_link': 'disconnected',
             'scan_pts': [],
+            'scan_total': 0,
+            'scan_hz': 0.0,
+            'scan_nearest': None,
+            'scan_nearest_deg': 0,
+            'scan_sectors': {'front': None, 'rear': None, 'left': None, 'right': None},
+            'lidar_on': False,
+            'lidar_status': 'stopped',
+            'lidar_msg': '',
+            'mode': 'manual',
         }
 
         self.web_vx = 0.0
@@ -418,7 +84,19 @@ class WebDashboardNode(Node):
 
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.alarm_pub = self.create_publisher(Bool, 'alarm_cmd', 10)
+        self.line_enable_pub = self.create_publisher(Bool, 'line_follow_enable', 10)
+        self.start_scan_cli = self.create_client(Empty, 'start_scan')
+        self.stop_scan_cli = self.create_client(Empty, 'stop_scan')
 
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(OccupancyGrid, 'map', self._map_cb, map_qos)
         self.create_subscription(Odometry, 'odom', self._odom_cb, 10)
         self.create_subscription(LaserScan, 'scan', self._scan_cb, qos_profile_sensor_data)
         self.create_subscription(Float32, 'thermal/max_temp', self._tmax_cb, 10)
@@ -427,37 +105,90 @@ class WebDashboardNode(Node):
         self.create_subscription(Bool, 'alarm_state', self._alarm_cb, 10)
         self.create_subscription(String, 'esp32_transport', self._link_cb, 10)
 
-        self.create_timer(0.1, self._cmd_watchdog_cb)
+        self.cam_mgr = CameraVisionManager(
+            self.get_logger(),
+            models_dir=models_dir,
+            alerts_dir=alerts_dir,
+            get_pose_cb=self._get_robot_pose,
+            on_person_cb=self._on_person_detected,
+        )
+        self.map_mgr = MapPatrolManager(
+            self.get_logger(),
+            maps_dir=maps_dir,
+            slam_params_file=slam_params_file,
+        )
+
+        self.create_timer(0.1, self._control_loop_cb)
+        self.create_timer(0.5, self._monitor_cb)
 
         node_ref = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
-                pass  # Tránh spam log HTTP ra terminal ROS
+                pass
 
             def _send_json(self, obj, code=200):
                 body = json.dumps(obj).encode('utf-8')
                 self.send_response(code)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _read_json_body(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                if length <= 0 or length > 1024 * 256:
+                    return {}
+                raw = self.rfile.read(length)
+                try:
+                    return json.loads(raw.decode('utf-8'))
+                except Exception:
+                    return {}
+
+            def do_POST(self):
+                parsed = urlparse(self.path)
+                body = self._read_json_body()
+                if parsed.path == '/api/patrol/waypoints':
+                    res = node_ref.map_mgr.set_waypoints(body.get('waypoints', []), body.get('loop', True))
+                    self._send_json(res)
+                elif parsed.path == '/api/patrol/start':
+                    res = node_ref.start_patrol(
+                        body.get('waypoints'),
+                        body.get('loop', True),
+                        body.get('speed', 0.24),
+                    )
+                    self._send_json(res)
+                else:
+                    self._send_json({'error': 'not found'}, code=404)
+
             def do_GET(self):
                 parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+
                 if parsed.path == '/':
-                    body = DASHBOARD_HTML.encode('utf-8')
+                    try:
+                        with open(node_ref.html_path, 'rb') as f:
+                            body = f.read()
+                    except OSError:
+                        body = b'<h1>dashboard.html not found</h1>'
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Cache-Control', 'no-store')
                     self.send_header('Content-Length', str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+
                 elif parsed.path == '/api/state':
+                    cam_st = node_ref.cam_mgr.get_status()
+                    map_st = node_ref.map_mgr.get_status()
                     with node_ref.lock:
                         snap = dict(node_ref.state)
+                    snap.update(cam_st)
+                    snap.update(map_st)
                     self._send_json(snap)
+
                 elif parsed.path == '/api/cmd':
-                    qs = parse_qs(parsed.query)
                     try:
                         vx = float(qs.get('vx', ['0'])[0])
                         vy = float(qs.get('vy', ['0'])[0])
@@ -467,12 +198,113 @@ class WebDashboardNode(Node):
                         return
                     node_ref.set_web_cmd(vx, vy, wz)
                     self._send_json({'ok': True})
+
+                elif parsed.path == '/api/mode':
+                    mode = qs.get('mode', ['manual'])[0].strip().lower()
+                    try:
+                        speed = float(qs.get('speed', ['0.24'])[0])
+                    except ValueError:
+                        speed = 0.24
+                    self._send_json(node_ref.set_mode(mode, speed))
+
+                elif parsed.path == '/api/estop':
+                    self._send_json(node_ref.emergency_stop())
+
                 elif parsed.path == '/api/alarm':
-                    qs = parse_qs(parsed.query)
-                    on_str = qs.get('on', ['0'])[0].lower()
-                    on_val = on_str in ('1', 'true', 'yes')
+                    on_val = qs.get('on', ['0'])[0].lower() in ('1', 'true', 'yes')
                     node_ref.alarm_pub.publish(Bool(data=on_val))
                     self._send_json({'ok': True, 'alarm': on_val})
+
+                elif parsed.path == '/api/lidar':
+                    on_val = qs.get('on', ['1'])[0].lower() in ('1', 'true', 'yes')
+                    self._send_json(node_ref.set_lidar_running(on_val))
+
+                elif parsed.path == '/api/vision':
+                    en = qs.get('enabled', ['1'])[0].lower() in ('1', 'true', 'yes')
+                    aa = qs.get('auto_alarm', ['1'])[0].lower() in ('1', 'true', 'yes')
+                    self._send_json(node_ref.cam_mgr.set_config(en, aa))
+
+                elif parsed.path == '/api/alerts':
+                    self._send_json({'alerts': node_ref.cam_mgr.get_alerts()})
+
+                elif parsed.path == '/api/alerts/clear':
+                    node_ref.cam_mgr.clear_alerts()
+                    self._send_json({'ok': True})
+
+                elif parsed.path.startswith('/api/alerts/'):
+                    fname = parsed.path[len('/api/alerts/'):]
+                    img = node_ref.cam_mgr.get_alert_image(fname)
+                    if img is None:
+                        self._send_json({'error': 'not found'}, code=404)
+                        return
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Content-Length', str(len(img)))
+                    self.end_headers()
+                    self.wfile.write(img)
+
+                elif parsed.path == '/api/slam':
+                    on_val = qs.get('on', ['1'])[0].lower() in ('1', 'true', 'yes')
+                    if on_val:
+                        self._send_json(node_ref.map_mgr.start_slam())
+                    else:
+                        self._send_json(node_ref.map_mgr.stop_slam())
+
+                elif parsed.path == '/api/map/save':
+                    name = qs.get('name', ['my_map'])[0]
+                    self._send_json(node_ref.map_mgr.save_current_map(name))
+
+                elif parsed.path == '/api/map/load':
+                    name = qs.get('name', [''])[0]
+                    self._send_json(node_ref.map_mgr.load_saved_map(name))
+
+                elif parsed.path == '/api/map.png':
+                    png = node_ref.map_mgr.get_map_png()
+                    if not png:
+                        self._send_json({'error': 'no map yet'}, code=404)
+                        return
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/png')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Length', str(len(png)))
+                    self.end_headers()
+                    self.wfile.write(png)
+
+                elif parsed.path == '/api/camera/snapshot.jpg':
+                    ok, jpg = node_ref.cam_mgr.get_snapshot()
+                    if not ok or not jpg:
+                        self._send_json({'error': 'camera not ready'}, code=503)
+                        return
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Length', str(len(jpg)))
+                    self.end_headers()
+                    self.wfile.write(jpg)
+
+                elif parsed.path == '/api/camera.mjpg':
+                    self.send_response(200)
+                    self.send_header('Age', '0')
+                    self.send_header('Cache-Control', 'no-cache, private')
+                    self.send_header('Pragma', 'no-cache')
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
+                    self.end_headers()
+                    try:
+                        while True:
+                            ok, jpg = node_ref.cam_mgr.get_snapshot()
+                            if ok and jpg:
+                                self.wfile.write(b'--FRAME\r\n')
+                                self.wfile.write(b'Content-Type: image/jpeg\r\n')
+                                self.wfile.write(f'Content-Length: {len(jpg)}\r\n\r\n'.encode('ascii'))
+                                self.wfile.write(jpg)
+                                self.wfile.write(b'\r\n')
+                            else:
+                                time.sleep(0.2)
+                                continue
+                            time.sleep(0.06)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+
                 else:
                     self._send_json({'error': 'not found'}, code=404)
 
@@ -481,8 +313,72 @@ class WebDashboardNode(Node):
         self.http_thread.start()
         self.get_logger().info(f'WebServer đang chạy tại http://{self.host}:{self.port}')
 
+    def _get_robot_pose(self):
+        with self.lock:
+            return self.state['map_x'], self.state['map_y'], self.state['map_yaw']
+
+    def _on_person_detected(self, alert_entry, trigger_alarm: bool):
+        if trigger_alarm:
+            self.alarm_pub.publish(Bool(data=True))
+
+    def _map_cb(self, msg: OccupancyGrid):
+        self.map_mgr.update_from_occupancy_grid(msg)
+
+    def start_patrol(self, waypoints, loop: bool, speed: float) -> dict:
+        res = self.map_mgr.start_patrol(waypoints, loop, speed)
+        if not res.get('ok'):
+            return res
+        with self.lock:
+            self.mode = 'patrol'
+            self.web_active = False
+            self.state['mode'] = 'patrol'
+        self.line_enable_pub.publish(Bool(data=False))
+        self.get_logger().info(f'Bắt đầu tuần tra {res["count"]} điểm (loop={loop})')
+        return {'ok': True, 'mode': 'patrol', 'count': res['count']}
+
+    def set_mode(self, mode: str, speed: float = 0.24) -> dict:
+        if mode not in ('manual', 'auto_line', 'auto_avoid', 'patrol'):
+            return {'ok': False, 'error': 'Chế độ không hợp lệ', 'mode': self.mode}
+
+        if mode == 'auto_avoid':
+            with self.lock:
+                scan_fresh = self.last_scan_time > 0.0 and (time.monotonic() - self.last_scan_time) < 2.5
+            if not scan_fresh:
+                return {
+                    'ok': False,
+                    'error': 'Cần bật quay LiDAR (có dữ liệu /scan) trước khi chạy Tự hành LiDAR!',
+                    'mode': self.mode,
+                }
+
+        self.map_mgr.stop_patrol()
+        with self.lock:
+            self.mode = mode
+            self.auto_speed = max(0.10, min(0.50, speed))
+            self.web_active = False
+            self.web_vx = self.web_vy = self.web_wz = 0.0
+            self.state['mode'] = mode
+
+        self.line_enable_pub.publish(Bool(data=(mode == 'auto_line')))
+        if mode == 'manual':
+            self._publish_twist(0.0, 0.0, 0.0)
+        self.get_logger().info(f'Chuyển chế độ vận hành -> {mode}')
+        return {'ok': True, 'mode': mode}
+
+    def emergency_stop(self) -> dict:
+        self.map_mgr.stop_patrol()
+        with self.lock:
+            self.mode = 'manual'
+            self.web_active = False
+            self.web_vx = self.web_vy = self.web_wz = 0.0
+            self.state['mode'] = 'manual'
+        self.line_enable_pub.publish(Bool(data=False))
+        self._publish_twist(0.0, 0.0, 0.0)
+        return {'ok': True, 'mode': 'manual'}
+
     def set_web_cmd(self, vx: float, vy: float, wz: float):
         with self.lock:
+            if self.mode != 'manual':
+                return
             self.web_vx = vx
             self.web_vy = vy
             self.web_wz = wz
@@ -492,25 +388,75 @@ class WebDashboardNode(Node):
 
     def _publish_twist(self, vx: float, vy: float, wz: float):
         msg = Twist()
-        msg.linear.x = vx
-        msg.linear.y = vy
-        msg.angular.z = wz
+        msg.linear.x = float(vx)
+        msg.linear.y = float(vy)
+        msg.angular.z = float(wz)
         self.cmd_pub.publish(msg)
 
-    def _cmd_watchdog_cb(self):
+    def _update_map_pose_from_tf(self):
+        try:
+            tf = self.tf_buffer.lookup_transform('map', 'base_footprint', rclpy.time.Time())
+            qz = tf.transform.rotation.z
+            qw = tf.transform.rotation.w
+            yaw = 2.0 * math.atan2(qz, qw)
+            with self.lock:
+                self.state['map_x'] = round(tf.transform.translation.x, 3)
+                self.state['map_y'] = round(tf.transform.translation.y, 3)
+                self.state['map_yaw'] = round(yaw, 3)
+        except Exception:
+            with self.lock:
+                self.state['map_x'] = self.state['x']
+                self.state['map_y'] = self.state['y']
+                self.state['map_yaw'] = self.state['yaw']
+
+    def _control_loop_cb(self):
+        self._update_map_pose_from_tf()
         with self.lock:
-            if not self.web_active:
-                return
+            mode = self.mode
+            auto_spd = self.auto_speed
+            rx = self.state['map_x']
+            ry = self.state['map_y']
+            ryaw = self.state['map_yaw']
+            scan_age = time.monotonic() - self.last_scan_time if self.last_scan_time > 0.0 else 999.0
+            sec = dict(self.sectors)
+            web_active = self.web_active
             elapsed = time.monotonic() - self.last_web_cmd_time
             vx, vy, wz = self.web_vx, self.web_vy, self.web_wz
-            if elapsed > 0.5:
+
+        if mode == 'auto_line':
+            return
+
+        if mode == 'patrol':
+            pvx, pvy, pwz, active = self.map_mgr.compute_patrol_cmd(rx, ry, ryaw, sec, scan_age)
+            self._publish_twist(pvx, pvy, pwz)
+            if not active:
+                with self.lock:
+                    self.mode = 'manual'
+                    self.state['mode'] = 'manual'
+            return
+
+        if mode == 'auto_avoid':
+            if scan_age > 1.5:
+                self._publish_twist(0.0, 0.0, 0.0)
+                return
+            front, left, right = sec['front'], sec['left'], sec['right']
+            if front < 0.36:
+                self._publish_twist(0.0, 0.0, -0.75 if left < right else 0.75)
+            elif front < 0.70:
+                dir_sign = -1.0 if left < right else 1.0
+                self._publish_twist(0.06, 0.18 * dir_sign, 0.55 * dir_sign)
+            else:
+                vy_adj = -0.10 if (left < 0.35 and left < right) else (0.10 if (right < 0.35 and right < left) else 0.0)
+                wz_adj = -0.25 if vy_adj < 0 else (0.25 if vy_adj > 0 else 0.0)
+                self._publish_twist(auto_spd, vy_adj, wz_adj)
+            return
+
+        if not web_active:
+            return
+        if elapsed > 0.5:
+            with self.lock:
                 self.web_active = False
                 self.web_vx = self.web_vy = self.web_wz = 0.0
-                stop_needed = True
-            else:
-                stop_needed = False
-
-        if stop_needed:
             self._publish_twist(0.0, 0.0, 0.0)
         elif abs(vx) > 1e-3 or abs(vy) > 1e-3 or abs(wz) > 1e-3:
             self._publish_twist(vx, vy, wz)
@@ -531,15 +477,167 @@ class WebDashboardNode(Node):
         n = len(msg.ranges)
         if n == 0:
             return
-        step = max(1, n // 180)
+        now = time.monotonic()
+        if self.prev_scan_cb_time > 0.0:
+            dt = now - self.prev_scan_cb_time
+            if 0.02 < dt < 2.0:
+                inst_hz = 1.0 / dt
+                self.scan_hz = inst_hz if self.scan_hz == 0.0 else (0.75 * self.scan_hz + 0.25 * inst_hz)
+        self.prev_scan_cb_time = now
+
+        step = max(1, n // 220)
         pts = []
-        for i in range(0, n, step):
+        valid_total = 0
+        front = rear = left = right = 99.0
+        nearest = 99.0
+        nearest_deg = 0
+
+        for i in range(n):
             r = msg.ranges[i]
+            if not (msg.range_min <= r <= msg.range_max and math.isfinite(r)):
+                continue
+            valid_total += 1
             ang = msg.angle_min + i * msg.angle_increment
-            if msg.range_min <= r <= min(msg.range_max, 6.0) and math.isfinite(r):
+            deg = math.degrees(math.atan2(math.sin(ang), math.cos(ang)))
+            if r < nearest:
+                nearest = r
+                nearest_deg = int(round(deg))
+            if abs(deg) <= 30.0:
+                front = min(front, r)
+            elif 30.0 < deg <= 135.0:
+                left = min(left, r)
+            elif -135.0 <= deg < -30.0:
+                right = min(right, r)
+            else:
+                rear = min(rear, r)
+            if i % step == 0 and r <= 12.0:
                 pts.append([round(r * math.cos(ang), 2), round(r * math.sin(ang), 2)])
+
         with self.lock:
+            self.last_scan_time = now
+            self.sectors = {'front': front, 'rear': rear, 'left': left, 'right': right}
             self.state['scan_pts'] = pts
+            self.state['scan_total'] = valid_total
+            self.state['scan_hz'] = round(self.scan_hz, 1)
+            self.state['scan_nearest'] = round(nearest, 2) if nearest < 50.0 else None
+            self.state['scan_nearest_deg'] = nearest_deg
+            self.state['scan_sectors'] = {
+                'front': round(front, 2) if front < 50.0 else None,
+                'rear': round(rear, 2) if rear < 50.0 else None,
+                'left': round(left, 2) if left < 50.0 else None,
+                'right': round(right, 2) if right < 50.0 else None,
+            }
+            self.state['lidar_on'] = True
+            self.state['lidar_status'] = 'running'
+            self.state['lidar_msg'] = ''
+
+    def set_lidar_running(self, enable: bool) -> dict:
+        with self.lidar_lock:
+            if enable:
+                if self.lidar_proc is not None and self.lidar_proc.poll() is None:
+                    return {'ok': True, 'lidar_on': True, 'lidar_status': self.state['lidar_status']}
+                if self.start_scan_cli.service_is_ready():
+                    self.start_scan_cli.call_async(Empty.Request())
+                    with self.lock:
+                        self.state['lidar_on'] = True
+                        self.state['lidar_status'] = 'starting'
+                        self.state['lidar_msg'] = ''
+                    return {'ok': True, 'lidar_on': True, 'lidar_status': 'starting'}
+                self._spawn_lidar_proc()
+                return {'ok': True, 'lidar_on': True, 'lidar_status': 'starting'}
+
+            self._stop_lidar_proc()
+            if self.stop_scan_cli.service_is_ready():
+                subprocess.run(['pkill', '-INT', '-f', 'ydlidar_ros2_driver_node'], check=False)
+            with self.lock:
+                self.last_scan_time = 0.0
+                self.scan_hz = 0.0
+                self.state['scan_pts'] = []
+                self.state['scan_total'] = 0
+                self.state['scan_hz'] = 0.0
+                self.state['scan_nearest'] = None
+                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['lidar_on'] = False
+                self.state['lidar_status'] = 'stopped'
+                self.state['lidar_msg'] = ''
+                if self.mode == 'auto_avoid':
+                    self.mode = 'manual'
+                    self.state['mode'] = 'manual'
+                    self._publish_twist(0.0, 0.0, 0.0)
+            return {'ok': True, 'lidar_on': False, 'lidar_status': 'stopped'}
+
+    def _spawn_lidar_proc(self):
+        cmd = [
+            'ros2', 'run', 'ydlidar_ros2_driver', 'ydlidar_ros2_driver_node',
+            '--ros-args', '--params-file', self.lidar_params_file,
+        ]
+        self.lidar_proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        proc = self.lidar_proc
+        tail_lines = deque(maxlen=12)
+
+        def _watch():
+            if proc.stdout:
+                for line in proc.stdout:
+                    txt = line.strip()
+                    if txt:
+                        tail_lines.append(txt)
+            rc = proc.wait()
+            with self.lidar_lock:
+                if self.lidar_proc is proc:
+                    self.lidar_proc = None
+            err_hint = ''
+            for ln in reversed(tail_lines):
+                if 'error' in ln.lower() or 'fail' in ln.lower():
+                    err_hint = ln
+                    break
+            if rc != 0 or err_hint:
+                with self.lock:
+                    self.state['lidar_on'] = False
+                    self.state['lidar_status'] = 'error'
+                    self.state['lidar_msg'] = err_hint or f'LiDAR thoát mã {rc}'
+
+        threading.Thread(target=_watch, daemon=True).start()
+        with self.lock:
+            self.state['lidar_on'] = True
+            self.state['lidar_status'] = 'starting'
+            self.state['lidar_msg'] = ''
+
+    def _stop_lidar_proc(self):
+        proc = self.lidar_proc
+        self.lidar_proc = None
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+
+    def _monitor_cb(self):
+        now = time.monotonic()
+        with self.lidar_lock:
+            proc_alive = self.lidar_proc is not None and self.lidar_proc.poll() is None
+        scan_fresh = self.last_scan_time > 0.0 and (now - self.last_scan_time) < 2.5
+        ext_alive = self.stop_scan_cli.service_is_ready()
+
+        with self.lock:
+            if scan_fresh:
+                self.state['lidar_on'] = True
+                self.state['lidar_status'] = 'running'
+            elif proc_alive or ext_alive:
+                self.state['lidar_on'] = True
+                self.state['lidar_status'] = 'starting'
+            else:
+                self.state['scan_pts'] = []
+                self.state['scan_total'] = 0
+                self.state['scan_hz'] = 0.0
+                self.state['scan_nearest'] = None
+                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['lidar_on'] = False
+                if self.state['lidar_status'] != 'error':
+                    self.state['lidar_status'] = 'stopped'
 
     def _tmax_cb(self, msg: Float32):
         with self.lock:
@@ -565,6 +663,10 @@ class WebDashboardNode(Node):
             self.state['esp32_link'] = str(msg.data)
 
     def destroy_node(self):
+        self.cam_mgr.stop()
+        self.map_mgr.stop_slam()
+        with self.lidar_lock:
+            self._stop_lidar_proc()
         self.httpd.shutdown()
         self.httpd.server_close()
         super().destroy_node()

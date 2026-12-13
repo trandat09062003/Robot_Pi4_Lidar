@@ -40,8 +40,8 @@ def generate_launch_description():
         'enable_mqtt', default_value='false',
         description='Bat/tat node stream MQTT len GUI')
     enable_line_arg = DeclareLaunchArgument(
-        'enable_line_follower', default_value='false',
-        description='Bat/tat node do line')
+        'enable_line_follower', default_value='true',
+        description='Bat/tat node do line (chi chay khi /line_follow_enable = true)')
     use_imu_yaw_arg = DeclareLaunchArgument(
         'use_imu_yaw', default_value='false',
         description='Dung gyro Z cua MPU6050 de tinh goc yaw odom')

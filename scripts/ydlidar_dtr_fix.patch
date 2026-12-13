@@ -1,0 +1,107 @@
+diff --git a/src/ydlidar_ros2_driver_node.cpp b/src/ydlidar_ros2_driver_node.cpp
+index 8ad8684..fcf2107 100755
+--- a/src/ydlidar_ros2_driver_node.cpp
++++ b/src/ydlidar_ros2_driver_node.cpp
+@@ -28,6 +28,18 @@
+ #include <iostream>
+ #include <string>
+ #include <signal.h>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <termios.h>
++#include <unistd.h>
++
++static void set_serial_dtr(const std::string &port, bool level) {
++  int fd = open(port.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
++  if (fd < 0) return;
++  int dtr_flag = TIOCM_DTR;
++  ioctl(fd, level ? TIOCMBIS : TIOCMBIC, &dtr_flag);
++  close(fd);
++}
+ 
+ #define ROS2Verision "1.0.1"
+ 
+@@ -43,6 +55,7 @@ int main(int argc, char *argv[]) {
+   std::string str_optvalue = "/dev/ydlidar";
+   node->declare_parameter("port", str_optvalue);
+   node->get_parameter("port", str_optvalue);
++  std::string serial_port_path = str_optvalue;
+   ///lidar port
+   laser.setlidaropt(LidarPropSerialPort, str_optvalue.c_str(), str_optvalue.size());
+ 
+@@ -120,11 +133,13 @@ int main(int argc, char *argv[]) {
+   node->declare_parameter("intensity", b_optvalue);
+   node->get_parameter("intensity", b_optvalue);
+   laser.setlidaropt(LidarPropIntenstiy, &b_optvalue, sizeof(bool));
+-  /// Motor DTR
++  /// Motor DTR (keep SDK DTR ctrl false during startScan so motor stays powered, then manage DTR explicitly)
+   b_optvalue = false;
+   node->declare_parameter("support_motor_dtr", b_optvalue);
+   node->get_parameter("support_motor_dtr", b_optvalue);
+-  laser.setlidaropt(LidarPropSupportMotorDtrCtrl, &b_optvalue, sizeof(bool));
++  bool motor_dtr_ctrl = b_optvalue;
++  bool sdk_dtr_ctrl = false;
++  laser.setlidaropt(LidarPropSupportMotorDtrCtrl, &sdk_dtr_ctrl, sizeof(bool));
+   //是否启用调试
+   b_optvalue = false;
+   node->declare_parameter("debug", b_optvalue);
+@@ -182,6 +197,9 @@ int main(int argc, char *argv[]) {
+     }
+     //启动扫描
+     ret = laser.turnOn();
++    if (motor_dtr_ctrl) {
++      set_serial_dtr(serial_port_path, ret);
++    }
+   } 
+   else 
+   {
+@@ -193,21 +211,35 @@ int main(int argc, char *argv[]) {
+   auto pc_pub = node->create_publisher<sensor_msgs::msg::PointCloud>("point_cloud", rclcpp::SensorDataQoS());
+   
+   auto stop_scan_service =
+-    [&laser](const std::shared_ptr<rmw_request_id_t> request_header,
++    [&laser, &serial_port_path, motor_dtr_ctrl](const std::shared_ptr<rmw_request_id_t> request_header,
+   const std::shared_ptr<std_srvs::srv::Empty::Request> req,
+   std::shared_ptr<std_srvs::srv::Empty::Response> response) -> bool
+   {
+-    return laser.turnOff();
++    (void)request_header;
++    (void)req;
++    (void)response;
++    bool ok = laser.turnOff();
++    if (motor_dtr_ctrl) {
++      set_serial_dtr(serial_port_path, false);
++    }
++    return ok;
+   };
+ 
+   auto stop_service = node->create_service<std_srvs::srv::Empty>("stop_scan",stop_scan_service);
+ 
+   auto start_scan_service =
+-    [&laser](const std::shared_ptr<rmw_request_id_t> request_header,
++    [&laser, &serial_port_path, motor_dtr_ctrl](const std::shared_ptr<rmw_request_id_t> request_header,
+   const std::shared_ptr<std_srvs::srv::Empty::Request> req,
+   std::shared_ptr<std_srvs::srv::Empty::Response> response) -> bool
+   {
+-    return laser.turnOn();
++    (void)request_header;
++    (void)req;
++    (void)response;
++    bool ok = laser.turnOn();
++    if (motor_dtr_ctrl) {
++      set_serial_dtr(serial_port_path, ok);
++    }
++    return ok;
+   };
+ 
+   auto start_service = node->create_service<std_srvs::srv::Empty>("start_scan",start_scan_service);
+@@ -290,6 +322,9 @@ int main(int argc, char *argv[]) {
+ 
+   RCLCPP_INFO(node->get_logger(), "[YDLIDAR] Now YDLIDAR is stopping...");
+   laser.turnOff();
++  if (motor_dtr_ctrl) {
++    set_serial_dtr(serial_port_path, false);
++  }
+   laser.disconnecting();
+   rclcpp::shutdown();
+   return 0;
