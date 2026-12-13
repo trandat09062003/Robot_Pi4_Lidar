@@ -108,6 +108,7 @@ bool has_pi_peer = false;
 unsigned long last_udp_peer_ms = 0;
 unsigned long last_serial_rx_ms = 0;
 unsigned long last_wifi_retry_ms = 0;
+unsigned long last_wifi_log_ms = 0;
 bool net_services_started = false;
 
 const char ESP_WEB_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
@@ -329,6 +330,7 @@ void initWiFi() {
         wifi_multi.addAP(WIFI_SSID_2, WIFI_PASS_2);
     }
 
+    Serial.println("WIFI,CONNECTING...");
     unsigned long start_ms = millis();
     while (wifi_multi.run() != WL_CONNECTED && millis() - start_ms < 4500) {
         if (Serial.available() > 0) {
@@ -439,6 +441,20 @@ void loop() {
                     startNetworkServices();
                 }
             }
+        }
+    }
+
+    // 0b. In trang thai Wi-Fi moi 3 giay len Serial Monitor de de theo doi (khong bi TEL troi mat)
+    if (WIFI_ENABLED && (now - last_wifi_log_ms >= 3000)) {
+        last_wifi_log_ms = now;
+        if (WiFi.status() == WL_CONNECTED) {
+            Serial.printf("WIFI,OK,SSID=%s,IP=%s,http://%s.local\n",
+                          WiFi.SSID().c_str(),
+                          WiFi.localIP().toString().c_str(),
+                          ESP32_MDNS_NAME);
+        } else {
+            Serial.printf("WIFI,NO,status=%d (%s / %s)\n",
+                          (int)WiFi.status(), WIFI_SSID, WIFI_SSID_2);
         }
     }
 
