@@ -7,16 +7,6 @@ Kho mã nguồn đầy đủ (Firmware ESP32 + ROS 2 Humble Workspace + Scripts 
 
 ---
 
-## Mục lục
-1. [Cấu trúc thư mục](#1-cấu-trúc-thư-mục)
-2. [Sơ đồ đấu nối phần cứng (Wiring)](#2-sơ-đồ-đấu-nối-phần-cứng-wiring)
-3. [Bước 1: Đẩy code từ máy tính lên GitHub](#3-bước-1-đẩy-code-từ-máy-tính-lên-github)
-4. [Bước 2: Cài đặt và nạp code cho ESP32](#4-bước-2-cài-đặt-và-nạp-code-cho-esp32)
-5. [Bước 3: Chuẩn bị Ubuntu 22.04 trên Raspberry Pi 4 8GB](#5-bước-3-chuẩn-bị-ubuntu-2204-trên-raspberry-pi-4-8gb)
-6. [Bước 4: Kéo code từ GitHub về Pi và cài đặt môi trường ROS 2](#6-bước-4-kéo-code-từ-github-về-pi-và-cài-đặt-môi-trường-ros-2)
-7. [Bước 5: Cố định cổng USB (udev rules) cho LiDAR & ESP32](#7-bước-5-cố-định-cổng-usb-udev-rules-cho-lidar--esp32)
-8. [Bước 6: Chạy thử và vận hành hệ thống](#8-bước-6-chạy-thử-và-vận-hành-hệ-thống)
-9. [Lỗi thường gặp & Cách khắc phục](#9-lỗi-thường-gặp--cách-khắc-phục)
 
 ---
 
