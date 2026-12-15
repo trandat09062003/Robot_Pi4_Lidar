@@ -344,15 +344,3 @@ Trên RViz2 (Laptop/PC), dùng **2D Pose Estimate** để định vị vị trí
    - Giao diện PC có thể gửi lệnh điều khiển xuống `omni_robot/cmd_vel` (`{"vx": 0.2, "vy": 0.0, "wz": 0.0}`) hoặc `omni_robot/alarm_cmd` (`{"on": true}`).
 
 ---
-
-## 9. Lỗi thường gặp & Cách khắc phục
-
-| Hiện tượng | Nguyên nhân phổ biến | Cách xử lý |
-| :--- | :--- | :--- |
-| **YDLIDAR X4 không quay hoặc báo lỗi timeout** | Cổng USB của Pi 4 không đủ dòng khởi động mô-tơ | Cắm thêm nguồn 5V ngoài vào cổng **`USB_PWR`** trên mạch chuyển đổi đen EAI; kiểm tra lại `/dev/ydlidar` và `baudrate: 128000` |
-| **RViz2 không hiện tia `/scan`** | Lỗi không khớp QoS hoặc chưa chọn `laser_frame` | Đổi `Reliability Policy` của LaserScan trong RViz2 thành **`Best Effort`**; kiểm tra `ros2 topic hz /scan` |
-| **Pi báo `Permission denied: /dev/ttyUSB0`** | Chưa phân quyền dialout / udev | Chạy `./scripts/setup_udev.sh`, sau đó **đăng xuất SSH và đăng nhập lại** (hoặc `sudo reboot`) |
-| **Robot đi sai hướng (tiến thành xoay hoặc đi ngang)** | Lắp ngược cực dây 1 trong 4 động cơ | Đổi giá trị `MOTOR_FL_DIR` / `FR` / `RL` / `RR` từ `1` thành `-1` trong `firmware/esp32_omni_controller/include/config.h` và nạp lại ESP32 |
-| **Lỗi `bash: ... \r: command not found` khi chạy `.sh`** | File script bị định dạng xuống dòng Windows (CRLF) | Chạy `sed -i 's/\r$//' scripts/*.sh` trước khi chạy |
-| **Cập nhật code mới từ GitHub về Pi** | — | Chạy `cd ~/Robot_Pi4_Lidar && git pull && cd ros2_ws && colcon build --symlink-install` |
-
