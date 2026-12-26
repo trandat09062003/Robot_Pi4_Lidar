@@ -523,6 +523,7 @@ void handleCommandLine(const String& line) {
     } else if (line.startsWith("RLY,")) {
         int val = atoi(line.c_str() + 4);
         manualAlert = (val != 0);
+        if (val == 0) obstacleAlert = false;
     } else if (line.startsWith("PID,")) {
         float kp, ki, kd;
         if (sscanf(line.c_str() + 4, "%f,%f,%f", &kp, &ki, &kd) == 3) {
