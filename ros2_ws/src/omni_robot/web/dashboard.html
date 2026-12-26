@@ -55,6 +55,12 @@
       color: #fff; font-weight: 800; font-size: 0.82rem; cursor: pointer;
       box-shadow: 0 0 16px rgba(239,68,68,.35);
     }
+    .mute-top {
+      padding: 8px 13px; border-radius: 10px; border: 1px solid #fbbf24;
+      background: linear-gradient(135deg, #b45309, #78350f);
+      color: #fef3c7; font-weight: 800; font-size: 0.82rem; cursor: pointer;
+    }
+    .mute-top:hover { filter: brightness(1.12); }
 
     .person-banner {
       display: none; padding: 11px 16px; border-radius: 12px; margin-bottom: 12px;
@@ -222,13 +228,17 @@
       <span id="camBadge" class="pill">Camera: Chờ...</span>
       <span id="personBadge" class="pill ok">An ninh: Bình thường</span>
       <span id="tempBadge" class="pill">Nhiệt Max: -- °C</span>
+      <button id="muteTopBtn" class="mute-top" onclick="forceSilenceAlarm()" title="Tắt còi ngay và tắt tự hú khi thấy người">🔇 Tắt còi cưỡng chế</button>
       <button class="estop-top" onclick="emergencyStop()">⛔ E-STOP</button>
     </div>
   </div>
 
   <div id="personBanner" class="person-banner">
     <span id="personBannerText">🚨 CẢNH BÁO AN NINH: PHÁT HIỆN NGƯỜI TRONG KHUNG HÌNH!</span>
-    <button class="btn-sm danger" onclick="toggleAlarm(true)">🔔 Kích còi ngay</button>
+    <div style="display:flex;gap:8px;">
+      <button class="btn-sm warn" onclick="forceSilenceAlarm()">🔇 Tắt còi ngay</button>
+      <button class="btn-sm danger" onclick="toggleAlarm(true)">🔔 Kích còi ngay</button>
+    </div>
   </div>
 
   <div class="grid">
@@ -535,6 +545,15 @@
   function toggleAlarm(forceVal) {
     const target = (forceVal !== undefined) ? forceVal : !alarmOn;
     fetch(`/api/alarm?on=${target ? 1 : 0}`).then(r => r.json()).then(d => { alarmOn = d.alarm; renderAlarmBtn(); }).catch(() => {});
+  }
+  function forceSilenceAlarm() {
+    fetch('/api/alarm/silence').then(r => r.json()).then(d => {
+      alarmOn = !!d.alarm;
+      autoAlarmPerson = !!d.auto_alarm_on_person;
+      renderAlarmBtn();
+      document.getElementById('autoAlarmBtn').className = 'btn-sm';
+      document.getElementById('autoAlarmBtn').textContent = '🔔 Tự còi khi thấy người: TẮT';
+    }).catch(() => {});
   }
   function renderAlarmBtn() {
     const btn = document.getElementById('alarmBtn');

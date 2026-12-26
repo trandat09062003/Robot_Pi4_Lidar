@@ -278,6 +278,9 @@ class WebDashboardNode(Node):
                     node_ref.alarm_pub.publish(Bool(data=on_val))
                     self._send_json({'ok': True, 'alarm': on_val})
 
+                elif parsed.path == '/api/alarm/silence':
+                    self._send_json(node_ref.force_silence_alarm())
+
                 elif parsed.path == '/api/lidar':
                     on_val = qs.get('on', ['1'])[0].lower() in ('1', 'true', 'yes')
                     self._send_json(node_ref.set_lidar_running(on_val))
@@ -459,6 +462,22 @@ class WebDashboardNode(Node):
         self.line_enable_pub.publish(Bool(data=False))
         self._publish_twist(0.0, 0.0, 0.0)
         return {'ok': True, 'mode': 'manual'}
+
+    def force_silence_alarm(self) -> dict:
+        with self.cam_mgr.lock:
+            vision_en = self.cam_mgr.vision_enabled
+        self.cam_mgr.set_config(vision_en, False)
+        self.alarm_pub.publish(Bool(data=False))
+        with self.lock:
+            self.state['alarm'] = False
+
+        def _confirm_off():
+            time.sleep(0.15)
+            self.alarm_pub.publish(Bool(data=False))
+
+        threading.Thread(target=_confirm_off, daemon=True).start()
+        self.get_logger().info('Cưỡng chế tắt còi & tắt tự hú khi thấy người')
+        return {'ok': True, 'alarm': False, 'auto_alarm_on_person': False}
 
     def set_web_cmd(self, vx: float, vy: float, wz: float):
         vx = max(-0.55, min(0.55, float(vx)))
