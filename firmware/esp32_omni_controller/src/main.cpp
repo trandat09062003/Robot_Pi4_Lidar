@@ -77,14 +77,22 @@ volatile int encLeftDirSign  = ENC_L_DIR_DEF;
 volatile int encRightDirSign = ENC_R_DIR_DEF;
 int gyroZDirSign      = GYRO_Z_DIR_DEF;
 int minPwmDrive       = MIN_PWM_DRIVE_DEF;
+int motorTrimPct      = 0;      // -30..+30 (% bù lệch tốc độ Trái/Phải)
 
 bool useVelPid        = true;
 bool straightAssist   = false;  // Mặc định TẮT để tránh tự xoay nếu MPU đặt ngược trục
+bool gyroAutoDisabled = false;
+bool rosWasStraight   = false;
 
 ControlMode currentMode = MODE_MANUAL;
 char manualDir        = 'S';
 int  manualPct        = 80;
 float holdTargetYaw   = 0.0f;
+
+// Test từng bánh độc lập (tránh nhầm chân hoặc lệch lực L298N)
+int testWheelSide = 0;  // 0=off, 1=Left, 2=Right
+int testWheelDir  = 0;  // +1=Tiến, -1=Lùi
+unsigned long testWheelUntilMs = 0;
 
 // Encoder counts
 volatile long encLeftCount  = 0;
@@ -100,6 +108,7 @@ float targetRosVx = 0.0f, targetRosWz = 0.0f;
 float stuckMsL = 0.0f, stuckMsR = 0.0f;
 float revMsL   = 0.0f, revMsR   = 0.0f;
 bool encWarnL  = false, encWarnR = false;
+bool encMissL  = false, encMissR = false;
 
 // Odometry & Cảm biến
 ImuData imu;
@@ -249,6 +258,7 @@ void saveDirectionPrefs() {
     prefs.putInt("eR", (int)encRightDirSign);
     prefs.putInt("gZ", gyroZDirSign);
     prefs.putInt("minP", minPwmDrive);
+    prefs.putInt("trim", motorTrimPct);
     prefs.putBool("vPid", useVelPid);
     prefs.end();
 }
@@ -261,6 +271,7 @@ void loadDirectionPrefs() {
     encRightDirSign   = (prefs.getInt("eR", ENC_R_DIR_DEF) >= 0) ? 1 : -1;
     gyroZDirSign      = (prefs.getInt("gZ", GYRO_Z_DIR_DEF) >= 0) ? 1 : -1;
     minPwmDrive       = constrain(prefs.getInt("minP", MIN_PWM_DRIVE_DEF), 0, 200);
+    motorTrimPct      = constrain(prefs.getInt("trim", 0), -30, 30);
     useVelPid         = prefs.getBool("vPid", true);
     prefs.end();
 }
@@ -319,7 +330,7 @@ float slewToward(float current, float target, float maxDelta) {
 
 int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
                           PIDController& pid, float& stuckMs, float& revMs,
-                          bool& encWarn, float dt) {
+                          bool& encWarn, bool& encMiss, float dt) {
     float clampedTarget = constrain(targetV, -MAX_LINEAR_VEL, MAX_LINEAR_VEL);
 
     // Nếu lệnh bằng 0 -> dừng ngay lập tức (không trôi)
@@ -328,6 +339,7 @@ int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
         stuckMs = 0.0f;
         revMs = 0.0f;
         encWarn = false;
+        encMiss = false;
         pid.reset();
         return 0;
     }
@@ -339,6 +351,7 @@ int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
     if (!useVelPid) {
         pid.reset();
         encWarn = false;
+        encMiss = false;
         return applyDeadzone(ff);
     }
 
@@ -355,16 +368,16 @@ int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
         revMs = 0.0f;
     }
 
-    bool encMissing = (stuckMs > 350.0f);
+    encMiss = (stuckMs > 350.0f);
     bool encReversed = (revMs > 250.0f);
     encWarn = encReversed;
 
     float u = ff;
-    if (encReversed) {
-        // Ngược dấu encoder -> tạm ngắt PID để tránh phản hồi dương làm xe xoay vòng!
+    if (encReversed || encMiss) {
+        // Ngược dấu hoặc mất xung encoder -> chạy thuần feed-forward, không cộng kp*err để tránh 2 bánh lệch tốc độ!
         pid.reset();
     } else {
-        float pidOut = pid.compute(slewCmdV, measV, dt, encMissing);
+        float pidOut = pid.compute(slewCmdV, measV, dt, false);
         u = ff + pidOut;
     }
 
@@ -377,9 +390,25 @@ int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
 
 void setRobotTwist(float linearV, float angularW, float dt) {
     WheelLinearSpeeds w = inverseDiffKinematics(linearV, angularW);
-    int pwmL = computeSingleWheelPWM(w.left, cmdVelL, measVelL, pidVelL, stuckMsL, revMsL, encWarnL, dt);
-    int pwmR = computeSingleWheelPWM(w.right, cmdVelR, measVelR, pidVelR, stuckMsR, revMsR, encWarnR, dt);
+    // Bù cân bằng lực giữa bánh trái và phải theo trim (-30..+30)
+    float scaleL = 1.0f - (motorTrimPct * 0.005f);
+    float scaleR = 1.0f + (motorTrimPct * 0.005f);
+    int pwmL = computeSingleWheelPWM(w.left * scaleL, cmdVelL, measVelL, pidVelL, stuckMsL, revMsL, encWarnL, encMissL, dt);
+    int pwmR = computeSingleWheelPWM(w.right * scaleR, cmdVelR, measVelR, pidVelR, stuckMsR, revMsR, encWarnR, encMissR, dt);
     setMotorPWM(pwmL, pwmR);
+}
+
+float computeStraightAssistW(float dt) {
+    if (!straightAssist || !imu.ok) return 0.0f;
+    float yawErr = normalizeAngle(holdTargetYaw - yawRad);
+    if (fabsf(yawErr) > 0.55f) {
+        // Tự ngắt nếu góc lệch vọt > 31° (dấu hiệu MPU6050 ngược trục gây phản hồi dương)
+        straightAssist = false;
+        gyroAutoDisabled = true;
+        pidYaw.reset();
+        return 0.0f;
+    }
+    return pidYaw.computeAngleError(yawErr, imu.gz, dt);
 }
 
 // ============================================================================
@@ -397,19 +426,9 @@ void runManualMode(float dt) {
     float wRef  = MAX_ANGULAR_VEL * scale * 0.70f;
 
     if (manualDir == 'F') {
-        float wCorr = 0.0f;
-        if (straightAssist && imu.ok) {
-            float yawErr = normalizeAngle(holdTargetYaw - yawRad);
-            wCorr = pidYaw.computeAngleError(yawErr, imu.gz, dt);
-        }
-        setRobotTwist(vRef, wCorr, dt);
+        setRobotTwist(vRef, computeStraightAssistW(dt), dt);
     } else if (manualDir == 'B') {
-        float wCorr = 0.0f;
-        if (straightAssist && imu.ok) {
-            float yawErr = normalizeAngle(holdTargetYaw - yawRad);
-            wCorr = pidYaw.computeAngleError(yawErr, imu.gz, dt);
-        }
-        setRobotTwist(-vRef, wCorr, dt);
+        setRobotTwist(-vRef, computeStraightAssistW(dt), dt);
     } else if (manualDir == 'L') {
         setRobotTwist(0.0f, wRef, dt);
     } else if (manualDir == 'R') {
@@ -662,20 +681,32 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card">
-    <h2>Đảo chiều Motor &amp; Encoder (Tự lưu vào Flash)</h2>
+    <h2>Đảo chiều Motor, Encoder &amp; Test từng bánh</h2>
     <div class="grid-2">
       <div class="box">
         <div>Bánh Trái (<span id="el">0</span> xung)</div>
         <b id="vl">Đặt: 0.00 | Đo: 0.00 m/s</b>
         <button class="inv-btn" onclick="fetch('/inv_motor?side=L').then(updateStatus)">Đảo chiều Motor Trái (<span id="ml">+1</span>)</button>
         <button class="inv-btn" onclick="fetch('/inv?side=L').then(updateStatus)">Đảo chiều Enc Trái (<span id="sl">-1</span>)</button>
+        <div class="row" style="margin-top:5px;margin-bottom:0;gap:4px;">
+          <button class="inv-btn" style="margin:0;color:#4ade80;" onclick="fetch('/test_wheel?side=L&dir=1')">Test Trái Tiến</button>
+          <button class="inv-btn" style="margin:0;color:#fb923c;" onclick="fetch('/test_wheel?side=L&dir=-1')">Test Trái Lùi</button>
+        </div>
       </div>
       <div class="box">
         <div>Bánh Phải (<span id="er">0</span> xung)</div>
         <b id="vr">Đặt: 0.00 | Đo: 0.00 m/s</b>
         <button class="inv-btn" onclick="fetch('/inv_motor?side=R').then(updateStatus)">Đảo chiều Motor Phải (<span id="mr">+1</span>)</button>
         <button class="inv-btn" onclick="fetch('/inv?side=R').then(updateStatus)">Đảo chiều Enc Phải (<span id="sr">+1</span>)</button>
+        <div class="row" style="margin-top:5px;margin-bottom:0;gap:4px;">
+          <button class="inv-btn" style="margin:0;color:#4ade80;" onclick="fetch('/test_wheel?side=R&dir=1')">Test Phải Tiến</button>
+          <button class="inv-btn" style="margin:0;color:#fb923c;" onclick="fetch('/test_wheel?side=R&dir=-1')">Test Phải Lùi</button>
+        </div>
       </div>
+    </div>
+    <div class="stat" style="margin-top:8px;">
+      Bù lệch Trái/Phải (Trim): <b id="trimVal" style="color:#38bdf8;">0%</b> <small>(Âm: tăng lực Trái | Dương: tăng lực Phải)</small>
+      <input type="range" id="trimSlider" min="-30" max="30" step="1" value="0" style="width:100%;" oninput="trimVal.innerText=this.value+'%'" onchange="fetch('/trim?val='+this.value).then(updateStatus)">
     </div>
     <div class="row" style="margin-top:8px; margin-bottom:0;">
       <button class="btn-sub" onclick="fetch('/inv_gyro').then(updateStatus)">Đảo dấu Gyro Z (<span id="gzs">+1</span>)</button>
@@ -787,8 +818,16 @@ function updateStatus() {
     let warns = [];
     if (d.ewl) warns.push('Cảnh báo: Encoder TRÁI đếm ngược chiều với Motor Trái -> hãy bấm "Đảo chiều Enc Trái"!');
     if (d.ewr) warns.push('Cảnh báo: Encoder PHẢI đếm ngược chiều với Motor Phải -> hãy bấm "Đảo chiều Enc Phải"!');
+    if (d.eml) warns.push('Cảnh báo: Encoder TRÁI đang mất xung (0 xung khi quay) -> kiểm tra dây chân 32/18!');
+    if (d.emr) warns.push('Cảnh báo: Encoder PHẢI đang mất xung (0 xung khi quay) -> kiểm tra dây chân 19/23!');
+    if (d.gad) warns.push('Đã tự TẮT Giữ thẳng MPU do góc lệch tăng bất thường (hãy bấm "Đảo dấu Gyro Z" trước khi bật lại).');
     wb.style.display = warns.length ? 'block' : 'none';
     wb.innerHTML = warns.join('<br>');
+
+    if (document.activeElement !== trimSlider) {
+      trimSlider.value = d.trim;
+      trimVal.innerText = d.trim + '%';
+    }
 
     btnHold.innerText = 'Giữ thẳng MPU: ' + (d.hold ? 'BẬT' : 'TẮT');
     btnHold.className = 'btn-sub ' + (d.hold ? 'btn-on' : 'btn-off');
@@ -927,9 +966,29 @@ void setupWebServer() {
 
     httpServer.on("/hold", HTTP_GET, []() {
         straightAssist = !straightAssist;
+        gyroAutoDisabled = false;
         if (straightAssist) {
             holdTargetYaw = yawRad;
             pidYaw.reset();
+        }
+        httpServer.send(200, "text/plain", "OK");
+    });
+
+    httpServer.on("/trim", HTTP_GET, []() {
+        if (httpServer.hasArg("val")) {
+            motorTrimPct = constrain(httpServer.arg("val").toInt(), -30, 30);
+            saveDirectionPrefs();
+        }
+        httpServer.send(200, "text/plain", "OK");
+    });
+
+    httpServer.on("/test_wheel", HTTP_GET, []() {
+        if (httpServer.hasArg("side") && httpServer.hasArg("dir")) {
+            String s = httpServer.arg("side");
+            int d = httpServer.arg("dir").toInt();
+            testWheelSide = (s == "L") ? 1 : ((s == "R") ? 2 : 0);
+            testWheelDir  = (d >= 0) ? 1 : -1;
+            testWheelUntilMs = millis() + 1000;
         }
         httpServer.send(200, "text/plain", "OK");
     });
@@ -1038,8 +1097,12 @@ void setupWebServer() {
         json += "\"sr\":" + String((int)encRightDirSign) + ",";
         json += "\"gzs\":" + String(gyroZDirSign) + ",";
         json += "\"minp\":" + String(minPwmDrive) + ",";
+        json += "\"trim\":" + String(motorTrimPct) + ",";
+        json += "\"gad\":" + String(gyroAutoDisabled ? "true" : "false") + ",";
         json += "\"ewl\":" + String(encWarnL ? "true" : "false") + ",";
         json += "\"ewr\":" + String(encWarnR ? "true" : "false") + ",";
+        json += "\"eml\":" + String(encMissL ? "true" : "false") + ",";
+        json += "\"emr\":" + String(encMissR ? "true" : "false") + ",";
         json += "\"cvl\":" + String(cmdVelL, 2) + ",";
         json += "\"mvl\":" + String(measVelL, 2) + ",";
         json += "\"cvr\":" + String(cmdVelR, 2) + ",";
@@ -1264,22 +1327,41 @@ void loop() {
 
         updateOdometryAndSensors(dt);
 
-        if (currentMode == MODE_ROS_CMD) {
-            if (now - lastCmdMs > CMD_TIMEOUT_MS) {
-                stopAllMotors();
-            } else {
-                setRobotTwist(targetRosVx, targetRosWz, dt);
-            }
-        } else if (obstacleAlert && currentMode != MODE_MANUAL) {
-            stopAllMotors();
-        } else if (currentMode == MODE_MANUAL) {
-            runManualMode(dt);
-        } else if (currentMode == MODE_LINE) {
-            runLineMode(dt);
-        } else if (currentMode == MODE_WAYPOINT) {
-            runWaypointMode(dt);
+        if (testWheelSide != 0 && now < testWheelUntilMs) {
+            int p = (int)(0.55f * PWM_MAX) * testWheelDir;
+            setMotorPWM(testWheelSide == 1 ? p : 0, testWheelSide == 2 ? p : 0);
         } else {
-            stopAllMotors();
+            testWheelSide = 0;
+            if (currentMode == MODE_ROS_CMD) {
+                if (now - lastCmdMs > CMD_TIMEOUT_MS) {
+                    rosWasStraight = false;
+                    stopAllMotors();
+                } else {
+                    float wzUse = targetRosWz;
+                    bool isStraight = (fabsf(targetRosVx) > 0.05f && fabsf(targetRosWz) < 0.02f);
+                    if (isStraight) {
+                        if (!rosWasStraight) {
+                            holdTargetYaw = yawRad;
+                            pidYaw.reset();
+                            rosWasStraight = true;
+                        }
+                        wzUse = computeStraightAssistW(dt);
+                    } else {
+                        rosWasStraight = false;
+                    }
+                    setRobotTwist(targetRosVx, wzUse, dt);
+                }
+            } else if (obstacleAlert && currentMode != MODE_MANUAL) {
+                stopAllMotors();
+            } else if (currentMode == MODE_MANUAL) {
+                runManualMode(dt);
+            } else if (currentMode == MODE_LINE) {
+                runLineMode(dt);
+            } else if (currentMode == MODE_WAYPOINT) {
+                runWaypointMode(dt);
+            } else {
+                stopAllMotors();
+            }
         }
     }
 
