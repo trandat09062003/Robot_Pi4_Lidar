@@ -10,7 +10,7 @@ import serial
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Image
-from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32, String
+from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, Int32, String
 from tf2_ros import TransformBroadcaster
 
 
@@ -31,6 +31,9 @@ class Esp32BridgeNode(Node):
         self.declare_parameter('publish_tf', True)
         self.declare_parameter('use_imu_yaw', False)
         self.declare_parameter('cmd_rate_hz', 25.0)
+        self.declare_parameter('max_linear_vel', 0.55)
+        self.declare_parameter('max_angular_vel', 2.80)
+        self.declare_parameter('use_mcu_pose', True)
 
         self.transport = str(self.get_parameter('transport').value).strip().lower()
         if self.transport not in ('auto', 'serial', 'wifi'):
@@ -44,6 +47,9 @@ class Esp32BridgeNode(Node):
         self.imu_frame = self.get_parameter('imu_frame').value
         self.publish_tf = bool(self.get_parameter('publish_tf').value)
         self.use_imu_yaw = bool(self.get_parameter('use_imu_yaw').value)
+        self.max_linear_vel = float(self.get_parameter('max_linear_vel').value)
+        self.max_angular_vel = float(self.get_parameter('max_angular_vel').value)
+        self.use_mcu_pose = bool(self.get_parameter('use_mcu_pose').value)
         cmd_rate = float(self.get_parameter('cmd_rate_hz').value)
 
         # Publishers
@@ -61,6 +67,7 @@ class Esp32BridgeNode(Node):
         # Subscribers
         self.cmd_sub = self.create_subscription(Twist, 'cmd_vel', self.cmd_vel_cb, 10)
         self.alarm_sub = self.create_subscription(Bool, 'alarm_cmd', self.alarm_cb, 10)
+        self.reset_odom_sub = self.create_subscription(Empty, 'reset_odom', self.reset_odom_cb, 10)
 
         # Robot state
         self.x = 0.0
@@ -71,7 +78,10 @@ class Esp32BridgeNode(Node):
         self.target_vx = 0.0
         self.target_vy = 0.0
         self.target_wz = 0.0
-        self.last_cmd_time = time.monotonic()
+        self.last_cmd_time = 0.0
+        self.ros_cmd_active = False
+        self.zero_sent_count = 0
+        self.last_hb_time = 0.0
 
         # Transport state
         self.ser = None
@@ -259,21 +269,48 @@ class Esp32BridgeNode(Node):
                     self.get_logger().warn(f'UDP send error ({ip}): {e}', throttle_duration_sec=5.0)
 
     def cmd_vel_cb(self, msg: Twist):
-        self.target_vx = float(msg.linear.x)
-        self.target_vy = float(msg.linear.y)
-        self.target_wz = float(msg.angular.z)
+        vx = max(-self.max_linear_vel, min(self.max_linear_vel, float(msg.linear.x)))
+        wz = max(-self.max_angular_vel, min(self.max_angular_vel, float(msg.angular.z)))
+        self.target_vx = vx
+        self.target_vy = 0.0  # Robot 2 bánh vi sai không có thành phần trượt ngang vy
+        self.target_wz = wz
         self.last_cmd_time = time.monotonic()
+        self.ros_cmd_active = True
+        self.zero_sent_count = 0
+
+    def reset_odom_cb(self, _msg: Empty):
+        with self.parse_lock:
+            self.x = 0.0
+            self.y = 0.0
+            self.theta = 0.0
+            self.last_tel_time = time.monotonic()
+        self._send_transport('RST')
 
     def alarm_cb(self, msg: Bool):
         self._send_transport(f'RLY,{1 if msg.data else 0}')
 
     def _send_cmd_timer(self):
-        # Watchdog phía Pi: nếu quá 0.5s không có cmd_vel mới -> gửi 0 (vẫn giữ nhịp heartbeat)
-        if time.monotonic() - self.last_cmd_time > 0.5:
-            vx, vy, wz = 0.0, 0.0, 0.0
-        else:
-            vx, vy, wz = self.target_vx, self.target_vy, self.target_wz
-        self._send_transport(f'CMD,{vx:.3f},{vy:.3f},{wz:.3f}')
+        now = time.monotonic()
+        # Chỉ phát lệnh CMD khi ROS thực sự đang điều khiển; sau khi idle gửi dừng 3 lần rồi
+        # chuyển sang Heartbeat (HB) 2Hz để KHÔNG chiếm quyền Web UI trên ESP32!
+        if not self.ros_cmd_active:
+            if (now - self.last_hb_time) >= 0.5:
+                self.last_hb_time = now
+                self._send_transport('HB')
+            return
+
+        if (now - self.last_cmd_time) > 0.5:
+            self._send_transport('CMD,0.000,0.000,0.000')
+            self.zero_sent_count += 1
+            if self.zero_sent_count >= 3:
+                self.target_vx = 0.0
+                self.target_vy = 0.0
+                self.target_wz = 0.0
+                self.ros_cmd_active = False
+                self.last_hb_time = now
+            return
+
+        self._send_transport(f'CMD,{self.target_vx:.3f},0.000,{self.target_wz:.3f}')
 
     def _parse_line(self, line: str):
         with self.parse_lock:
@@ -305,10 +342,30 @@ class Esp32BridgeNode(Node):
                     dt = 0.05
 
                 yaw_rate = gz if self.use_imu_yaw else wz
-                self.theta += yaw_rate * dt
-                self.theta = math.atan2(math.sin(self.theta), math.cos(self.theta))
-                self.x += (vx * math.cos(self.theta) - vy * math.sin(self.theta)) * dt
-                self.y += (vx * math.sin(self.theta) + vy * math.cos(self.theta)) * dt
+
+                # Ưu tiên pose RK2 tích phân 50Hz trực tiếp trên ESP32 (nếu có 16 trường)
+                # để tránh sai số trôi do jitter Serial/UDP!
+                mcu_pose_used = False
+                if self.use_mcu_pose and len(parts) >= 16:
+                    try:
+                        mx = float(parts[13])
+                        my = float(parts[14])
+                        myaw = float(parts[15])
+                        if math.isfinite(mx) and math.isfinite(my) and math.isfinite(myaw):
+                            self.x = mx
+                            self.y = my
+                            self.theta = math.atan2(math.sin(myaw), math.cos(myaw))
+                            mcu_pose_used = True
+                    except ValueError:
+                        mcu_pose_used = False
+
+                if not mcu_pose_used:
+                    # Fallback RK2 midpoint integration (không dùng Euler yaw cuối)
+                    d_yaw = yaw_rate * dt
+                    mid_theta = self.theta + 0.5 * d_yaw
+                    self.x += (vx * math.cos(mid_theta) - vy * math.sin(mid_theta)) * dt
+                    self.y += (vx * math.sin(mid_theta) + vy * math.cos(mid_theta)) * dt
+                    self.theta = math.atan2(math.sin(self.theta + d_yaw), math.cos(self.theta + d_yaw))
 
                 stamp = self.get_clock().now().to_msg()
                 qz = math.sin(self.theta / 2.0)
@@ -327,7 +384,7 @@ class Esp32BridgeNode(Node):
                     t.transform.rotation.w = qw
                     self.tf_broadcaster.sendTransform(t)
 
-                # 2. Publish Odometry
+                # 2. Publish Odometry (kèm covariance hợp lệ cho SLAM Toolbox / Nav2 / EKF)
                 odom = Odometry()
                 odom.header.stamp = stamp
                 odom.header.frame_id = self.odom_frame
@@ -336,21 +393,47 @@ class Esp32BridgeNode(Node):
                 odom.pose.pose.position.y = self.y
                 odom.pose.pose.orientation.z = qz
                 odom.pose.pose.orientation.w = qw
+                odom.pose.covariance = [
+                    0.02, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.02, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 1e6, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 1e6, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 1e6, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.05,
+                ]
                 odom.twist.twist.linear.x = vx
-                odom.twist.twist.linear.y = vy
+                odom.twist.twist.linear.y = 0.0
                 odom.twist.twist.angular.z = yaw_rate
+                odom.twist.covariance = [
+                    0.01, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 1e6, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 1e6, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 1e6, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 1e6, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.04,
+                ]
                 self.odom_pub.publish(odom)
 
-                # 3. Publish IMU
+                # 3. Publish IMU (kèm covariance hợp lệ)
                 imu_msg = Imu()
                 imu_msg.header.stamp = stamp
                 imu_msg.header.frame_id = self.imu_frame
                 imu_msg.linear_acceleration.x = ax
                 imu_msg.linear_acceleration.y = ay
                 imu_msg.linear_acceleration.z = az
+                imu_msg.linear_acceleration_covariance = [
+                    0.04, 0.0, 0.0,
+                    0.0, 0.04, 0.0,
+                    0.0, 0.0, 0.04,
+                ]
                 imu_msg.angular_velocity.x = gx
                 imu_msg.angular_velocity.y = gy
                 imu_msg.angular_velocity.z = gz
+                imu_msg.angular_velocity_covariance = [
+                    0.002, 0.0, 0.0,
+                    0.0, 0.002, 0.0,
+                    0.0, 0.0, 0.002,
+                ]
                 imu_msg.orientation_covariance[0] = -1.0
                 self.imu_pub.publish(imu_msg)
 

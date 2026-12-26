@@ -31,12 +31,17 @@ inline float normalizeAngle(float a) {
  * Động học nghịch: Từ (vx, wz) -> vận tốc dài 2 bánh (m/s), giữ tỉ lệ khi bão hòa
  */
 inline WheelLinearSpeeds inverseDiffKinematics(float vx, float wz) {
+    // Giới hạn vận tốc góc theo ngưỡng an toàn trước khi tách vận tốc 2 bánh
+    if (wz > MAX_ANGULAR_VEL)  wz = MAX_ANGULAR_VEL;
+    if (wz < -MAX_ANGULAR_VEL) wz = -MAX_ANGULAR_VEL;
+
     WheelLinearSpeeds w;
     w.left  = vx - 0.5f * wz * WHEEL_BASE;
     w.right = vx + 0.5f * wz * WHEEL_BASE;
 
     float max_v = fmaxf(fabsf(w.left), fabsf(w.right));
     if (max_v > MAX_LINEAR_VEL && max_v > 0.001f) {
+        // Giữ nguyên tỉ lệ bán kính cong (vx/wz) khi bão hòa
         float scale = MAX_LINEAR_VEL / max_v;
         w.left  *= scale;
         w.right *= scale;
@@ -53,4 +58,21 @@ inline ChassisVelocity forwardDiffKinematics(float v_left, float v_right) {
     vel.vy = 0.0f;
     vel.wz = (v_right - v_left) / WHEEL_BASE;
     return vel;
+}
+
+/**
+ * Tích phân Odometry cung tròn chính xác (tương đương RK2+ chuẩn ros2_control / TurtleBot3)
+ * Tránh sai số tích lũy khi robot vừa đi vừa quay so với Euler yaw cuối.
+ */
+inline void integratePoseRK2(float& x, float& y, float& yaw, float dCenter, float dYaw) {
+    if (fabsf(dYaw) < 1e-6f) {
+        x += dCenter * cosf(yaw);
+        y += dCenter * sinf(yaw);
+    } else {
+        float radius  = dCenter / dYaw;
+        float nextYaw = yaw + dYaw;
+        x += radius * (sinf(nextYaw) - sinf(yaw));
+        y -= radius * (cosf(nextYaw) - cosf(yaw));
+    }
+    yaw = normalizeAngle(yaw + dYaw);
 }

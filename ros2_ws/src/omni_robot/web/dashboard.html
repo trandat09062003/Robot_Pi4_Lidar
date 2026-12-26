@@ -250,7 +250,7 @@
 
       <div class="slider-row">
         <span>Tốc độ dài: <b id="linVal">0.30</b> m/s</span>
-        <input id="linSp" type="range" min="0.10" max="0.80" step="0.05" value="0.30" oninput="linVal.textContent=(+this.value).toFixed(2)" />
+        <input id="linSp" type="range" min="0.10" max="0.55" step="0.05" value="0.30" oninput="linVal.textContent=(+this.value).toFixed(2)" />
       </div>
       <div class="slider-row">
         <span>Tốc độ xoay: <b id="angVal">0.80</b> rad/s</span>
@@ -519,6 +519,16 @@
   window.addEventListener('keyup', (e) => {
     const k = e.key.toLowerCase();
     if (activeKeys.has(k)) { activeKeys.delete(k); updateKeyDrive(); }
+  });
+  function releaseAllKeys() {
+    if (activeKeys.size > 0 || holdTimer) {
+      activeKeys.clear();
+      stopDriveOnly();
+    }
+  }
+  window.addEventListener('blur', releaseAllKeys);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseAllKeys();
   });
 
   function toggleAlarm(forceVal) {

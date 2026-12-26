@@ -50,6 +50,12 @@ class MapPatrolManager:
         self.patrol_speed = 0.24
         self.patrol_status = 'idle'  # 'idle', 'moving', 'avoiding', 'completed'
 
+        # Hysteresis state cho tránh vật cản và xoay hướng (tránh giật/dao động trái-phải)
+        self._turning_in_place = False
+        self._avoid_dir = 0.0        # +1 (trái), -1 (phải), 0 (không latch)
+        self._avoid_until = 0.0
+        self._backup_until = 0.0
+
     def start_slam(self) -> dict:
         with self.slam_lock:
             if self.slam_proc is not None and self.slam_proc.poll() is None:
@@ -235,7 +241,7 @@ class MapPatrolManager:
                 continue
         with self.lock:
             self.waypoints = clean_pts
-            self.loop_patrol = bool(loop)
+            self.patrol_loop = bool(loop)
             if self.patrol_idx >= len(self.waypoints):
                 self.patrol_idx = 0
         return {'ok': True, 'waypoints': clean_pts, 'loop': bool(loop)}
@@ -246,20 +252,30 @@ class MapPatrolManager:
         with self.lock:
             if len(self.waypoints) == 0:
                 return {'ok': False, 'error': 'Hãy chọn ít nhất 1 điểm trên bản đồ để tuần tra!'}
-            self.loop_patrol = bool(loop)
+            self.patrol_loop = bool(loop)
             self.patrol_speed = _clamp(float(speed), 0.12, 0.45)
             self.patrol_idx = 0
             self.patrol_active = True
             self.patrol_status = 'moving'
+            self._turning_in_place = False
+            self._avoid_dir = 0.0
+            self._avoid_until = 0.0
+            self._backup_until = 0.0
         return {'ok': True, 'patrol_active': True, 'count': len(self.waypoints)}
 
     def stop_patrol(self):
         with self.lock:
             self.patrol_active = False
             self.patrol_status = 'idle'
+            self._turning_in_place = False
+            self._avoid_dir = 0.0
+            self._avoid_until = 0.0
+            self._backup_until = 0.0
 
-    def compute_patrol_cmd(self, rx: float, ry: float, ryaw: float, sectors: dict, scan_age: float):
-        """Return (vx, vy, wz, active) for 10Hz waypoint patrol with real-time LiDAR obstacle avoidance."""
+    def compute_patrol_cmd(self, rx: float, ry: float, ryaw: float, sectors: dict, scan_age: float, now: float = None):
+        """Return (vx, vy, wz, active) for 10Hz waypoint patrol with latched obstacle avoidance."""
+        if now is None:
+            now = time.monotonic()
         with self.lock:
             if not self.patrol_active or not self.waypoints:
                 return 0.0, 0.0, 0.0, False
@@ -269,9 +285,10 @@ class MapPatrolManager:
             dist = math.hypot(dx, dy)
 
             if dist < 0.20:
+                self._turning_in_place = False
                 if self.patrol_idx + 1 < len(self.waypoints):
                     self.patrol_idx += 1
-                elif self.loop_patrol:
+                elif self.patrol_loop:
                     self.patrol_idx = 0
                 else:
                     self.patrol_active = False
@@ -284,34 +301,68 @@ class MapPatrolManager:
 
             speed = self.patrol_speed
 
-        # Obstacle avoidance using live LiDAR
+        # Obstacle avoidance using live LiDAR with direction latch + dead-end backup recovery
         if scan_age < 1.5:
-            front = sectors.get('front', 99.0)
+            front = min(sectors.get('front', 99.0), sectors.get('corridor_front', 99.0))
             left = sectors.get('left', 99.0)
             right = sectors.get('right', 99.0)
-            if front < 0.35:
-                with self.lock:
+            rear = sectors.get('rear', 99.0)
+
+            with self.lock:
+                # 1. Phục hồi khi đang kẹt ngõ cụt (lùi nhẹ ngắn)
+                if now < self._backup_until:
                     self.patrol_status = 'avoiding'
-                turn = -0.70 if left < right else 0.70
-                return 0.0, 0.0, turn, True
-            if front < 0.62:
-                with self.lock:
+                    turn_dir = self._avoid_dir if self._avoid_dir != 0.0 else 1.0
+                    return (-0.10 if rear > 0.35 else 0.0), 0.0, 0.45 * turn_dir, True
+
+                if front < 0.36:
                     self.patrol_status = 'avoiding'
-                dir_sign = -1.0 if left < right else 1.0
-                return 0.08, 0.0, 0.65 * dir_sign, True
+                    if self._avoid_dir == 0.0:
+                        self._avoid_dir = -1.0 if left < right else 1.0
+                    self._avoid_until = now + 0.55
+                    # Ngõ cụt cả 2 bên đều sát -> lùi nhẹ có kiểm soát nếu phía sau thoáng
+                    if front < 0.26 and left < 0.38 and right < 0.38 and rear > 0.38:
+                        self._backup_until = now + 0.60
+                        return -0.10, 0.0, 0.45 * self._avoid_dir, True
+                    return 0.0, 0.0, 0.72 * self._avoid_dir, True
+
+                if front < 0.65:
+                    self.patrol_status = 'avoiding'
+                    if self._avoid_dir == 0.0:
+                        self._avoid_dir = -1.0 if left < right else 1.0
+                    self._avoid_until = now + 0.40
+                    return 0.08, 0.0, 0.60 * self._avoid_dir, True
+
+                # Giữ hướng tránh ngắn sau khi thoáng mũi để tránh quay ngược lại vật cản ngay lập tức
+                if self._avoid_dir != 0.0 and now < self._avoid_until:
+                    self.patrol_status = 'avoiding'
+                    return min(speed, 0.14), 0.0, 0.22 * self._avoid_dir, True
+
+                self._avoid_dir = 0.0
 
         with self.lock:
             self.patrol_status = 'moving'
+            turning = self._turning_in_place
 
         target_yaw = math.atan2(dy, dx)
         heading_err = math.atan2(math.sin(target_yaw - ryaw), math.cos(target_yaw - ryaw))
-        wz = _clamp(1.25 * heading_err, -0.85, 0.85)
+        wz = _clamp(1.30 * heading_err, -0.85, 0.85)
 
-        # Differential drive (2 bánh chủ động): xoay hướng về mục tiêu trước rồi mới chạy thẳng
-        if abs(heading_err) > 0.55:
-            return 0.0, 0.0, wz, True
+        # Hysteresis xoay tại chỗ: tránh rung qua lại quanh ngưỡng 0.50 rad
+        if abs(heading_err) > 0.50:
+            turning = True
+        elif abs(heading_err) < 0.18:
+            turning = False
+        with self.lock:
+            self._turning_in_place = turning
 
-        v_scale = speed if dist > 0.45 else max(0.12, speed * (dist / 0.45))
+        if turning:
+            mag_w = _clamp(abs(wz), 0.38, 0.85)
+            return 0.0, 0.0, (mag_w if heading_err >= 0.0 else -mag_w), True
+
+        # Biên dạng giảm tốc mượt sqrt(2 * a * dist) khi tới gần waypoint
+        v_brake = math.sqrt(2.0 * 0.40 * max(dist, 0.0))
+        v_scale = max(0.08, min(speed, v_brake))
         vx = v_scale * max(0.0, math.cos(heading_err))
         return _clamp(vx, 0.0, 0.45), 0.0, wz, True
 

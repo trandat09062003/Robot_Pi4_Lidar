@@ -197,17 +197,29 @@ inline void initLineSensor() {
 }
 
 inline void readLineADC(int out_adc[5]) {
+    // Lấy trung bình 4 mẫu ADC1 liên tiếp để lọc nhiễu xung PWM từ cầu H L298N
     for (int i = 0; i < 5; i++) {
-        out_adc[i] = analogRead(LINE_PINS[i]);
+        int sum = 0;
+        for (int s = 0; s < 4; s++) {
+            sum += analogRead(LINE_PINS[i]);
+        }
+        out_adc[i] = sum >> 2;
     }
 }
 
-inline uint8_t computeLineMask(const int adc[5], const int sampleLine[5], const int sampleBg[5], const int thresh[5]) {
+inline uint8_t computeLineMask(const int adc[5], const int sampleLine[5], const int sampleBg[5],
+                               const int thresh[5], uint8_t prevMask = 0, int hyst = 80) {
     uint8_t mask = 0;
     for (int i = 0; i < 5; i++) {
-        bool onLine = (sampleLine[i] >= sampleBg[i])
-                        ? (adc[i] > thresh[i])
-                        : (adc[i] < thresh[i]);
+        bool wasOn = (prevMask & (1 << i)) != 0;
+        bool onLine;
+        if (sampleLine[i] >= sampleBg[i]) {
+            int th = wasOn ? (thresh[i] - hyst) : (thresh[i] + hyst);
+            onLine = (adc[i] > th);
+        } else {
+            int th = wasOn ? (thresh[i] + hyst) : (thresh[i] - hyst);
+            onLine = (adc[i] < th);
+        }
         if (onLine) mask |= (1 << i);
     }
     return mask;

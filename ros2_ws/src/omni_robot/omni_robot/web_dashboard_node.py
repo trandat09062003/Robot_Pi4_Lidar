@@ -59,7 +59,12 @@ class WebDashboardNode(Node):
 
         self.mode = 'manual'
         self.auto_speed = 0.24
-        self.sectors = {'front': 99.0, 'rear': 99.0, 'left': 99.0, 'right': 99.0}
+        self.sectors = {'front': 99.0, 'corridor_front': 99.0, 'rear': 99.0, 'left': 99.0, 'right': 99.0}
+        self._avoid_dir = 0.0
+        self._avoid_until = 0.0
+        self._backup_until = 0.0
+        self._prev_auto_vx = 0.0
+        self._prev_auto_wz = 0.0
 
         self.state = {
             'x': 0.0, 'y': 0.0, 'yaw': 0.0,
@@ -394,6 +399,11 @@ class WebDashboardNode(Node):
             self.auto_speed = max(0.10, min(0.50, speed))
             self.web_active = False
             self.web_vx = self.web_vy = self.web_wz = 0.0
+            self._avoid_dir = 0.0
+            self._avoid_until = 0.0
+            self._backup_until = 0.0
+            self._prev_auto_vx = 0.0
+            self._prev_auto_wz = 0.0
             self.state['mode'] = mode
 
         self.line_enable_pub.publish(Bool(data=(mode == 'auto_line')))
@@ -408,21 +418,28 @@ class WebDashboardNode(Node):
             self.mode = 'manual'
             self.web_active = False
             self.web_vx = self.web_vy = self.web_wz = 0.0
+            self._avoid_dir = 0.0
+            self._avoid_until = 0.0
+            self._backup_until = 0.0
+            self._prev_auto_vx = 0.0
+            self._prev_auto_wz = 0.0
             self.state['mode'] = 'manual'
         self.line_enable_pub.publish(Bool(data=False))
         self._publish_twist(0.0, 0.0, 0.0)
         return {'ok': True, 'mode': 'manual'}
 
     def set_web_cmd(self, vx: float, vy: float, wz: float):
+        vx = max(-0.55, min(0.55, float(vx)))
+        wz = max(-2.50, min(2.50, float(wz)))
         with self.lock:
             if self.mode != 'manual':
                 return
             self.web_vx = vx
-            self.web_vy = vy
+            self.web_vy = 0.0  # Robot 2 bánh vi sai không có vy
             self.web_wz = wz
             self.last_web_cmd_time = time.monotonic()
             self.web_active = True
-        self._publish_twist(vx, vy, wz)
+        self._publish_twist(vx, 0.0, wz)
 
     def _publish_twist(self, vx: float, vy: float, wz: float):
         msg = Twist()
@@ -475,17 +492,53 @@ class WebDashboardNode(Node):
 
         if mode == 'auto_avoid':
             if scan_age > 1.5:
+                self._prev_auto_vx = 0.0
+                self._prev_auto_wz = 0.0
                 self._publish_twist(0.0, 0.0, 0.0)
                 return
-            front, left, right = sec['front'], sec['left'], sec['right']
-            if front < 0.36:
-                self._publish_twist(0.0, 0.0, -0.75 if left < right else 0.75)
-            elif front < 0.70:
-                dir_sign = -1.0 if left < right else 1.0
-                self._publish_twist(0.08, 0.0, 0.65 * dir_sign)
-            else:
-                wz_adj = -0.30 if (left < 0.35 and left < right) else (0.30 if (right < 0.35 and right < left) else 0.0)
-                self._publish_twist(auto_spd, 0.0, wz_adj)
+            now = time.monotonic()
+            front = min(sec['front'], sec.get('corridor_front', 99.0))
+            left, right, rear = sec['left'], sec['right'], sec['rear']
+
+            with self.lock:
+                # Tự tránh vật cản có hysteresis chốt hướng + phục hồi khi kẹt ngõ cụt
+                if now < self._backup_until:
+                    turn_dir = self._avoid_dir if self._avoid_dir != 0.0 else 1.0
+                    tgt_vx = -0.10 if rear > 0.35 else 0.0
+                    tgt_wz = 0.50 * turn_dir
+                elif front < 0.38:
+                    if self._avoid_dir == 0.0:
+                        self._avoid_dir = -1.0 if left < right else 1.0
+                    self._avoid_until = now + 0.60
+                    if front < 0.26 and left < 0.38 and right < 0.38 and rear > 0.38:
+                        self._backup_until = now + 0.65
+                        tgt_vx, tgt_wz = -0.10, 0.50 * self._avoid_dir
+                    else:
+                        tgt_vx, tgt_wz = 0.0, 0.78 * self._avoid_dir
+                elif front < 0.72:
+                    if self._avoid_dir == 0.0:
+                        self._avoid_dir = -1.0 if left < right else 1.0
+                    self._avoid_until = now + 0.45
+                    tgt_vx, tgt_wz = 0.08, 0.62 * self._avoid_dir
+                elif self._avoid_dir != 0.0 and now < self._avoid_until:
+                    tgt_vx, tgt_wz = min(auto_spd, 0.16), 0.25 * self._avoid_dir
+                else:
+                    self._avoid_dir = 0.0
+                    wz_adj = 0.0
+                    if left < 0.38 and left < right:
+                        wz_adj = -0.32
+                    elif right < 0.38 and right < left:
+                        wz_adj = 0.32
+                    tgt_vx, tgt_wz = auto_spd, wz_adj
+
+                # Slew-rate smoothing (chu kỳ 10Hz) để chuyển động êm, không giật cục
+                dv_max, dw_max = 0.08, 0.35
+                out_vx = self._prev_auto_vx + max(-dv_max, min(dv_max, tgt_vx - self._prev_auto_vx))
+                out_wz = self._prev_auto_wz + max(-dw_max, min(dw_max, tgt_wz - self._prev_auto_wz))
+                self._prev_auto_vx = out_vx
+                self._prev_auto_wz = out_wz
+
+            self._publish_twist(out_vx, 0.0, out_wz)
             return
 
         if not web_active:
@@ -525,7 +578,7 @@ class WebDashboardNode(Node):
         step = max(1, n // 220)
         pts = []
         valid_total = 0
-        front = rear = left = right = 99.0
+        front = corridor_front = rear = left = right = 99.0
         nearest = 99.0
         nearest_deg = 0
 
@@ -536,9 +589,14 @@ class WebDashboardNode(Node):
             valid_total += 1
             ang = msg.angle_min + i * msg.angle_increment
             deg = math.degrees(math.atan2(math.sin(ang), math.cos(ang)))
+            px = r * math.cos(ang)
+            py = r * math.sin(ang)
             if r < nearest:
                 nearest = r
                 nearest_deg = int(round(deg))
+            # Hành lang an toàn phía trước (tránh quẹt góc thân xe mà sector ±30° bỏ sót)
+            if px > 0.05 and abs(py) <= 0.24:
+                corridor_front = min(corridor_front, px)
             if abs(deg) <= 30.0:
                 front = min(front, r)
             elif 30.0 < deg <= 135.0:
@@ -548,11 +606,17 @@ class WebDashboardNode(Node):
             else:
                 rear = min(rear, r)
             if i % step == 0 and r <= 12.0:
-                pts.append([round(r * math.cos(ang), 2), round(r * math.sin(ang), 2)])
+                pts.append([round(px, 2), round(py, 2)])
 
         with self.lock:
             self.last_scan_time = now
-            self.sectors = {'front': front, 'rear': rear, 'left': left, 'right': right}
+            self.sectors = {
+                'front': front,
+                'corridor_front': corridor_front,
+                'rear': rear,
+                'left': left,
+                'right': right,
+            }
             self.state['scan_pts'] = pts
             self.state['scan_total'] = valid_total
             self.state['scan_hz'] = round(self.scan_hz, 1)

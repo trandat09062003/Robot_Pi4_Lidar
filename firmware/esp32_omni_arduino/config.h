@@ -41,27 +41,31 @@
 #define METERS_PER_TICK     ((PI * WHEEL_DIAMETER) / TICKS_PER_REV)
 
 #define MAX_LINEAR_VEL      0.55f   // Vận tốc thẳng tối đa (m/s)
-#define MAX_ANGULAR_VEL     ((2.0f * MAX_LINEAR_VEL) / WHEEL_BASE)
-#define MAX_WHEEL_ACCEL     2.2f    // Giới hạn gia tốc bánh (m/s^2) giúp khởi động êm, không lệch
-#define MIN_PWM_DRIVE_DEF   95      // Ngưỡng PWM tối thiểu thắng ma sát L298N (0..255)
-#define GOAL_TOLERANCE      0.03f   // Sai số dừng tới tọa độ đích (3cm)
+#define MAX_ANGULAR_VEL     2.80f   // Vận tốc góc tối đa (rad/s) chuẩn xe nhỏ (tham khảo TurtleBot3 Burger 2.84)
+#define MAX_WHEEL_ACCEL     1.8f    // Giới hạn gia tốc bánh khi tăng tốc (m/s^2) - êm, không trượt
+#define MAX_WHEEL_DECEL     3.0f    // Giới hạn giảm tốc bánh khi phanh thường (m/s^2) - không chúi đầu
+#define CTRL_STOP_DEADBAND  0.015f  // Vùng chết vận tốc dừng (m/s)
+#define VEL_FF_RAMP_SPEED   0.06f   // Ngưỡng vận tốc tăng dần bù ma sát tĩnh (tránh giật nhảy ở tốc độ thấp)
+#define MIN_PWM_DRIVE_DEF   110     // Ngưỡng PWM tối thiểu thắng ma sát L298N (0..255)
+#define GOAL_TOLERANCE      0.05f   // Sai số dừng tới tọa độ đích (5cm)
+#define WAYPOINT_MAX_DECEL  0.45f   // Gia tốc giảm tốc khi tiếp cận waypoint (m/s^2)
 
-// --- Thông số PID mặc định ---
-#define VEL_KP_DEF          140.0f
-#define VEL_KI_DEF          120.0f
-#define VEL_KD_DEF          2.0f
+// --- Thông số PID mặc định (đã tuyến tính hóa mô hình nghịch động cơ, không nén deadzone kép) ---
+#define VEL_KP_DEF          180.0f
+#define VEL_KI_DEF          140.0f
+#define VEL_KD_DEF          1.5f
 
-#define YAW_KP_DEF          3.5f
-#define YAW_KI_DEF          0.2f
-#define YAW_KD_DEF          0.25f
+#define YAW_KP_DEF          2.6f
+#define YAW_KI_DEF          0.05f
+#define YAW_KD_DEF          0.22f
 
-#define DIST_KP_DEF         1.4f
-#define DIST_KI_DEF         0.1f
-#define DIST_KD_DEF         0.15f
+#define DIST_KP_DEF         1.2f
+#define DIST_KI_DEF         0.0f    // Không dùng Ki cho khoảng cách để tránh vọt lố/quay vòng quanh đích
+#define DIST_KD_DEF         0.10f
 
-#define LINE_KP_DEF         1.6f
-#define LINE_KI_DEF         0.05f
-#define LINE_KD_DEF         0.35f
+#define LINE_KP_DEF         1.20f
+#define LINE_KI_DEF         0.0f
+#define LINE_KD_DEF         0.28f
 
 // --- Sơ đồ chân Driver L298N (GIỮ NGUYÊN THEO xe.txt) ---
 // Bánh Trái
@@ -76,7 +80,7 @@
 #define IN4_PIN             2       // Nhường GPIO 4, 5 cho Đèn và Còi
 #define MOTOR_R_DIR_DEF     1       // Đổi thành -1 nếu bánh phải quay ngược chiều (cũng chỉnh được trên Web)
 
-#define PWM_FREQ            20000   // 20 kHz
+#define PWM_FREQ            2000    // 2 kHz tối ưu mô-men xoắn ở tốc độ thấp cho cầu H L298N
 #define PWM_RES_BITS        8       // 0..255
 #define PWM_MAX             255
 

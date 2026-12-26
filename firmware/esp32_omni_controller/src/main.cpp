@@ -22,11 +22,15 @@ struct PIDController {
     float integral;
     float prevError;
     float prevMeas;
+    float dFiltered;
+    float dAlpha;
+    bool  initialized;
     float outMin, outMax, intLimit;
 
-    void init(float p, float i, float d, float minOut, float maxOut, float iLim) {
+    void init(float p, float i, float d, float minOut, float maxOut, float iLim, float derivAlpha = 0.25f) {
         kp = p; ki = i; kd = d;
         outMin = minOut; outMax = maxOut; intLimit = iLim;
+        dAlpha = constrain(derivAlpha, 0.05f, 1.0f);
         reset();
     }
 
@@ -34,28 +38,53 @@ struct PIDController {
         integral = 0.0f;
         prevError = 0.0f;
         prevMeas = 0.0f;
+        dFiltered = 0.0f;
+        initialized = false;
     }
 
     float compute(float setpoint, float measurement, float dt, bool freezeIntegral = false) {
         if (dt <= 0.0f) return 0.0f;
         float error = setpoint - measurement;
-        if (!freezeIntegral) {
-            integral += error * dt;
-            integral = constrain(integral, -intLimit, intLimit);
+
+        // Tránh derivative kick ở chu kỳ đầu sau reset() hoặc khi vừa bắt lại vạch line
+        float rawDeriv = 0.0f;
+        if (!initialized) {
+            prevMeas = measurement;
+            dFiltered = 0.0f;
+            initialized = true;
+        } else {
+            rawDeriv = -(measurement - prevMeas) / dt;
+            dFiltered = dAlpha * rawDeriv + (1.0f - dAlpha) * dFiltered;
         }
-        float derivative = -(measurement - prevMeas) / dt;
+
+        float nextIntegral = integral;
+        if (!freezeIntegral) {
+            nextIntegral = constrain(integral + error * dt, -intLimit, intLimit);
+        }
+        float rawOut = kp * error + ki * nextIntegral + kd * dFiltered;
+        // Anti-windup: chỉ tích phân khi đầu ra chưa bão hòa cùng chiều với sai số
+        bool satHigh = (rawOut > outMax) && (error > 0.0f);
+        bool satLow  = (rawOut < outMin) && (error < 0.0f);
+        if (!freezeIntegral && !satHigh && !satLow) {
+            integral = nextIntegral;
+        }
         prevMeas = measurement;
         prevError = error;
-        float out = kp * error + ki * integral + kd * derivative;
+        float out = kp * error + ki * integral + kd * dFiltered;
         return constrain(out, outMin, outMax);
     }
 
     float computeAngleError(float angleError, float angularRateMeas, float dt) {
         if (dt <= 0.0f) return 0.0f;
-        integral += angleError * dt;
-        integral = constrain(integral, -intLimit, intLimit);
-        float out = kp * angleError + ki * integral - kd * angularRateMeas;
+        float nextIntegral = constrain(integral + angleError * dt, -intLimit, intLimit);
+        float rawOut = kp * angleError + ki * nextIntegral - kd * angularRateMeas;
+        bool satHigh = (rawOut > outMax) && (angleError > 0.0f);
+        bool satLow  = (rawOut < outMin) && (angleError < 0.0f);
+        if (!satHigh && !satLow) {
+            integral = nextIntegral;
+        }
         prevError = angleError;
+        float out = kp * angleError + ki * integral - kd * angularRateMeas;
         return constrain(out, outMin, outMax);
     }
 };
@@ -83,18 +112,25 @@ bool useVelPid        = true;
 bool straightAssist   = false;  // Mặc định TẮT để tránh tự xoay nếu MPU đặt ngược trục
 bool gyroAutoDisabled = false;
 bool rosWasStraight   = false;
+int  rosPrevDirSign   = 0;
 
 ControlMode currentMode = MODE_MANUAL;
 char manualDir        = 'S';
 int  manualPct        = 80;
 float holdTargetYaw   = 0.0f;
 
+// Trạng thái dò line & waypoint
+unsigned long lineLostSinceMs = 0;
+int  lastLineTurnSign = 1;      // Ghi nhớ chiều rẽ cuối cùng khi mất vạch giữa đường
+bool wpTurningInPlace = false;
+
 // Test từng bánh độc lập (tránh nhầm chân hoặc lệch lực L298N)
 int testWheelSide = 0;  // 0=off, 1=Left, 2=Right
 int testWheelDir  = 0;  // +1=Tiến, -1=Lùi
 unsigned long testWheelUntilMs = 0;
 
-// Encoder counts
+// Encoder counts (bảo vệ critical section an toàn 2 core ESP32)
+portMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;
 volatile long encLeftCount  = 0;
 volatile long encRightCount = 0;
 long prevEncLeft  = 0;
@@ -129,7 +165,7 @@ float lastLineErr = 0.0f;
 bool obstacleAlert = false;
 bool manualAlert   = false;
 
-unsigned long lastControlMs   = 0;
+unsigned long lastControlUs   = 0;
 unsigned long lastTelMs       = 0;
 unsigned long lastThmMs       = 0;
 unsigned long lastCmdMs       = 0;
@@ -157,13 +193,17 @@ bool apModeActive = false;
 void IRAM_ATTR isrEncLeft() {
     int a = digitalRead(ENC_L_A);
     int b = digitalRead(ENC_L_B);
+    portENTER_CRITICAL_ISR(&encMux);
     encLeftCount += (a == b) ? encLeftDirSign : -encLeftDirSign;
+    portEXIT_CRITICAL_ISR(&encMux);
 }
 
 void IRAM_ATTR isrEncRight() {
     int a = digitalRead(ENC_R_A);
     int b = digitalRead(ENC_R_B);
+    portENTER_CRITICAL_ISR(&encMux);
     encRightCount += (a == b) ? encRightDirSign : -encRightDirSign;
+    portEXIT_CRITICAL_ISR(&encMux);
 }
 
 inline void setupPWM() {
@@ -188,13 +228,16 @@ inline void writePWM(int pin, int channel, int duty) {
 #endif
 }
 
-int applyDeadzone(float rawPwm) {
-    if (fabsf(rawPwm) < 1.0f) return 0;
-    int sign = (rawPwm > 0.0f) ? 1 : -1;
-    int mag  = constrain((int)roundf(fabsf(rawPwm)), 1, PWM_MAX);
-    int minP = constrain(minPwmDrive, 0, 200);
-    int out  = minP + ((mag * (PWM_MAX - minP)) / PWM_MAX);
-    return sign * constrain(out, 0, PWM_MAX);
+// Mô hình nghịch động cơ tuyến tính hóa: bù ma sát tĩnh tăng dần liên tục từ 0..VEL_FF_RAMP_SPEED
+// để tránh nhảy vọt PWM khi chạy chậm và giữ tuyến tính cho vòng PID.
+float wheelVelocityToFF(float v, float trimScale) {
+    float magV = fabsf(v);
+    if (magV < CTRL_STOP_DEADBAND) return 0.0f;
+    float sign = (v > 0.0f) ? 1.0f : -1.0f;
+    float minP = (float)constrain(minPwmDrive, 0, 200);
+    float ramp = constrain(magV / VEL_FF_RAMP_SPEED, 0.0f, 1.0f);
+    float ff   = (minP * ramp) + (magV / MAX_LINEAR_VEL) * ((float)PWM_MAX - minP);
+    return sign * constrain(ff * trimScale, 0.0f, (float)PWM_MAX);
 }
 
 void setMotorPWM(int leftPwm, int rightPwm) {
@@ -237,6 +280,10 @@ void stopAllMotors() {
     cmdVelR = 0.0f;
     targetRosVx = 0.0f;
     targetRosWz = 0.0f;
+    rosWasStraight = false;
+    rosPrevDirSign = 0;
+    wpTurningInPlace = false;
+    lineLostSinceMs = 0;
     stuckMsL = stuckMsR = 0.0f;
     revMsL   = revMsR   = 0.0f;
     pidVelL.reset();
@@ -248,7 +295,7 @@ void stopAllMotors() {
 }
 
 // ============================================================================
-// LƯU / NẠP CẤU HÌNH CHIỀU QUAY VÀO NVS FLASH
+// LƯU / NẠP CẤU HÌNH CHIỀU QUAY, PID & HIỆU CHUẨN LINE VÀO NVS FLASH
 // ============================================================================
 void saveDirectionPrefs() {
     prefs.begin("robot_cfg", false);
@@ -263,6 +310,29 @@ void saveDirectionPrefs() {
     prefs.end();
 }
 
+void savePidPrefs() {
+    prefs.begin("robot_cfg", false);
+    prefs.putFloat("vkp", pidVelL.kp);
+    prefs.putFloat("vki", pidVelL.ki);
+    prefs.putFloat("vkd", pidVelL.kd);
+    prefs.putFloat("ykp", pidYaw.kp);
+    prefs.putFloat("yki", pidYaw.ki);
+    prefs.putFloat("ykd", pidYaw.kd);
+    prefs.putFloat("lkp", pidLine.kp);
+    prefs.putFloat("lki", pidLine.ki);
+    prefs.putFloat("lkd", pidLine.kd);
+    prefs.putInt("minP", minPwmDrive);
+    prefs.end();
+}
+
+void saveLineCalPrefs() {
+    prefs.begin("robot_cfg", false);
+    prefs.putBytes("sLine", sampleLine, sizeof(sampleLine));
+    prefs.putBytes("sBg",   sampleBg,   sizeof(sampleBg));
+    prefs.putBytes("tLine", threshLine, sizeof(threshLine));
+    prefs.end();
+}
+
 void loadDirectionPrefs() {
     prefs.begin("robot_cfg", true);
     motorLeftDirSign  = (prefs.getInt("mL", MOTOR_L_DIR_DEF) >= 0) ? 1 : -1;
@@ -273,6 +343,29 @@ void loadDirectionPrefs() {
     minPwmDrive       = constrain(prefs.getInt("minP", MIN_PWM_DRIVE_DEF), 0, 200);
     motorTrimPct      = constrain(prefs.getInt("trim", 0), -30, 30);
     useVelPid         = prefs.getBool("vPid", true);
+    if (prefs.getBytesLength("sLine") == sizeof(sampleLine)) {
+        prefs.getBytes("sLine", sampleLine, sizeof(sampleLine));
+    }
+    if (prefs.getBytesLength("sBg") == sizeof(sampleBg)) {
+        prefs.getBytes("sBg", sampleBg, sizeof(sampleBg));
+    }
+    if (prefs.getBytesLength("tLine") == sizeof(threshLine)) {
+        prefs.getBytes("tLine", threshLine, sizeof(threshLine));
+    }
+    prefs.end();
+}
+
+void loadPidPrefs() {
+    prefs.begin("robot_cfg", true);
+    pidVelL.kp = pidVelR.kp = prefs.getFloat("vkp", VEL_KP_DEF);
+    pidVelL.ki = pidVelR.ki = prefs.getFloat("vki", VEL_KI_DEF);
+    pidVelL.kd = pidVelR.kd = prefs.getFloat("vkd", VEL_KD_DEF);
+    pidYaw.kp  = prefs.getFloat("ykp", YAW_KP_DEF);
+    pidYaw.ki  = prefs.getFloat("yki", YAW_KI_DEF);
+    pidYaw.kd  = prefs.getFloat("ykd", YAW_KD_DEF);
+    pidLine.kp = prefs.getFloat("lkp", LINE_KP_DEF);
+    pidLine.ki = prefs.getFloat("lki", LINE_KI_DEF);
+    pidLine.kd = prefs.getFloat("lkd", LINE_KD_DEF);
     prefs.end();
 }
 
@@ -282,10 +375,10 @@ void loadDirectionPrefs() {
 void updateOdometryAndSensors(float dt) {
     readMPU6050(imu, dt, gyroZDirSign);
 
-    noInterrupts();
+    portENTER_CRITICAL(&encMux);
     long curL = encLeftCount;
     long curR = encRightCount;
-    interrupts();
+    portEXIT_CRITICAL(&encMux);
 
     long dTicksL = curL - prevEncLeft;
     long dTicksR = curR - prevEncRight;
@@ -297,104 +390,117 @@ void updateOdometryAndSensors(float dt) {
 
     float rawVelL = dDistL / dt;
     float rawVelR = dDistR / dt;
-    measVelL = 0.60f * measVelL + 0.40f * rawVelL;
-    measVelR = 0.60f * measVelR + 0.40f * rawVelR;
+    measVelL = 0.50f * measVelL + 0.50f * rawVelL;
+    measVelR = 0.50f * measVelR + 0.50f * rawVelR;
 
     // Cập nhật góc Yaw: ưu tiên Gyro Z nếu có MPU6050, fallback dùng vi sai 2 encoder
-    float dYaw = 0.0f;
-    if (imu.ok) {
-        dYaw = imu.gz * dt;
-    } else {
-        dYaw = (dDistR - dDistL) / WHEEL_BASE;
-    }
-    yawRad = normalizeAngle(yawRad + dYaw);
+    float dYaw = imu.ok ? (imu.gz * dt) : ((dDistR - dDistL) / WHEEL_BASE);
+    float dCenter = 0.5f * (dDistL + dDistR);
+
+    // Tích phân Odometry cung tròn chính xác (RK2+ chuẩn ros2_control / TurtleBot3)
+    integratePoseRK2(posX, posY, yawRad, dCenter, dYaw);
     yawDeg = yawRad * 180.0f / PI;
 
-    float dCenter = 0.5f * (dDistL + dDistR);
-    posX += dCenter * cosf(yawRad);
-    posY += dCenter * sinf(yawRad);
-
     readLineADC(lineADC);
-    lastLineMask = computeLineMask(lineADC, sampleLine, sampleBg, threshLine);
+    lastLineMask = computeLineMask(lineADC, sampleLine, sampleBg, threshLine, lastLineMask, 80);
 }
 
 // ============================================================================
-// VÒNG TRONG: PID VẬN TỐC 2 BÁNH (CÓ SLEW-RATE + CHỐNG NGƯỢC CHIỀU ENCODER)
+// VÒNG TRONG: PID VẬN TỐC 2 BÁNH (SLEW BẤT ĐỐI XỨNG + FF TUYẾN TÍNH + BẢO VỆ ENCODER)
 // ============================================================================
-float slewToward(float current, float target, float maxDelta) {
+float slewTowardAsym(float current, float target, float accel, float decel, float dt) {
     float diff = target - current;
+    bool accelerating = (fabsf(target) > fabsf(current)) && (target * current >= 0.0f);
+    float maxDelta = (accelerating ? accel : decel) * dt;
     if (diff > maxDelta)  return current + maxDelta;
     if (diff < -maxDelta) return current - maxDelta;
     return target;
 }
 
-int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
-                          PIDController& pid, float& stuckMs, float& revMs,
-                          bool& encWarn, bool& encMiss, float dt) {
-    float clampedTarget = constrain(targetV, -MAX_LINEAR_VEL, MAX_LINEAR_VEL);
-
-    // Nếu lệnh bằng 0 -> dừng ngay lập tức (không trôi)
-    if (fabsf(clampedTarget) < 0.01f) {
-        slewCmdV = 0.0f;
+void updateEncoderHealth(float slewCmdV, float measV, float& stuckMs, float& revMs,
+                         bool& encWarn, bool& encMiss, float dt) {
+    if (fabsf(slewCmdV) < 0.08f) {
         stuckMs = 0.0f;
         revMs = 0.0f;
         encWarn = false;
         encMiss = false;
-        pid.reset();
-        return 0;
+        return;
     }
 
-    // Tăng tốc êm (tránh giật lệch hướng lúc mới nhích)
-    slewCmdV = slewToward(slewCmdV, clampedTarget, MAX_WHEEL_ACCEL * dt);
-
-    float ff = (slewCmdV / MAX_LINEAR_VEL) * (float)PWM_MAX;
-    if (!useVelPid) {
-        pid.reset();
-        encWarn = false;
-        encMiss = false;
-        return applyDeadzone(ff);
-    }
-
-    // Phát hiện Encoder mất xung hoặc ngược pha so với chiều lệnh
-    if (fabsf(slewCmdV) >= 0.08f && fabsf(measV) < 0.01f) {
+    // Chỉ báo mất xung khi lệnh đã đủ lớn (>0.10 m/s) mà encoder đứng im > 500ms
+    if (fabsf(slewCmdV) > 0.10f && fabsf(measV) < 0.008f) {
         stuckMs += dt * 1000.0f;
     } else {
         stuckMs = 0.0f;
     }
 
-    if ((slewCmdV * measV) < -0.02f) {
+    // Chỉ báo ngược pha khi cả lệnh đã slew và tốc độ đo đều rõ rệt ngược dấu > 350ms
+    bool oppSign = (slewCmdV > 0.08f && measV < -0.03f) ||
+                   (slewCmdV < -0.08f && measV > 0.03f);
+    if (oppSign) {
         revMs += dt * 1000.0f;
     } else {
         revMs = 0.0f;
     }
 
-    encMiss = (stuckMs > 350.0f);
-    bool encReversed = (revMs > 250.0f);
-    encWarn = encReversed;
+    encMiss = (stuckMs > 500.0f);
+    encWarn = (revMs > 350.0f);
+}
 
-    float u = ff;
-    if (encReversed || encMiss) {
-        // Ngược dấu hoặc mất xung encoder -> chạy thuần feed-forward, không cộng kp*err để tránh 2 bánh lệch tốc độ!
-        pid.reset();
+int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
+                          PIDController& pid, float trimScale, bool forceOpenLoop, float dt) {
+    float clampedTarget = constrain(targetV, -MAX_LINEAR_VEL, MAX_LINEAR_VEL);
+
+    // Giảm tốc êm về 0 thay vì giật ngắt PWM đột ngột (dừng khẩn cấp sẽ gọi stopAllMotors trực tiếp)
+    if (fabsf(clampedTarget) < CTRL_STOP_DEADBAND) {
+        slewCmdV = slewTowardAsym(slewCmdV, 0.0f, MAX_WHEEL_ACCEL, MAX_WHEEL_DECEL, dt);
+        if (fabsf(slewCmdV) < CTRL_STOP_DEADBAND) {
+            slewCmdV = 0.0f;
+            pid.reset();
+            return 0;
+        }
     } else {
-        float pidOut = pid.compute(slewCmdV, measV, dt, false);
-        u = ff + pidOut;
+        // Khi đảo chiều qua 0 -> reset PID tích phân chiều cũ để tránh vọt lố
+        if ((slewCmdV > CTRL_STOP_DEADBAND && clampedTarget < -CTRL_STOP_DEADBAND) ||
+            (slewCmdV < -CTRL_STOP_DEADBAND && clampedTarget > CTRL_STOP_DEADBAND)) {
+            pid.reset();
+        }
+        slewCmdV = slewTowardAsym(slewCmdV, clampedTarget, MAX_WHEEL_ACCEL, MAX_WHEEL_DECEL, dt);
     }
 
-    // Không cho phép PID đảo ngược chiều motor so với chiều lệnh đang chạy
-    if (slewCmdV > 0.0f && u < 0.0f) u = 0.0f;
-    if (slewCmdV < 0.0f && u > 0.0f) u = 0.0f;
+    float ff = wheelVelocityToFF(slewCmdV, trimScale);
+    if (!useVelPid || forceOpenLoop) {
+        // Đối xứng cả 2 bánh: nếu 1 encoder lỗi/ngược -> chạy thuần feed-forward cho CẢ 2 bánh!
+        pid.reset();
+        return (int)roundf(constrain(ff, -(float)PWM_MAX, (float)PWM_MAX));
+    }
 
-    return applyDeadzone(u);
+    float pidOut = pid.compute(slewCmdV, measV, dt, false);
+    float u = ff + pidOut;
+
+    // Không cho PID đảo ngược chiều quay so với lệnh đang chạy
+    if (slewCmdV > CTRL_STOP_DEADBAND && u < 0.0f)  u = 0.0f;
+    if (slewCmdV < -CTRL_STOP_DEADBAND && u > 0.0f) u = 0.0f;
+
+    return (int)roundf(constrain(u, -(float)PWM_MAX, (float)PWM_MAX));
 }
 
 void setRobotTwist(float linearV, float angularW, float dt) {
     WheelLinearSpeeds w = inverseDiffKinematics(linearV, angularW);
-    // Bù cân bằng lực giữa bánh trái và phải theo trim (-30..+30)
-    float scaleL = 1.0f - (motorTrimPct * 0.005f);
-    float scaleR = 1.0f + (motorTrimPct * 0.005f);
-    int pwmL = computeSingleWheelPWM(w.left * scaleL, cmdVelL, measVelL, pidVelL, stuckMsL, revMsL, encWarnL, encMissL, dt);
-    int pwmR = computeSingleWheelPWM(w.right * scaleR, cmdVelR, measVelR, pidVelR, stuckMsR, revMsR, encWarnR, encMissR, dt);
+    // Trim CHỈ bù lực Feed-Forward (cân bằng ma sát/sụt áp 2 motor)
+    // Không làm lệch vận tốc đặt khi PID đóng vòng!
+    float trimL = constrain(1.0f - (motorTrimPct * 0.005f), 0.70f, 1.30f);
+    float trimR = constrain(1.0f + (motorTrimPct * 0.005f), 0.70f, 1.30f);
+
+    // Kiểm tra sức khỏe encoder dựa trên vận tốc ĐÃ SLEW (tránh báo giả khi đổi hướng đột ngột)
+    updateEncoderHealth(cmdVelL, measVelL, stuckMsL, revMsL, encWarnL, encMissL, dt);
+    updateEncoderHealth(cmdVelR, measVelR, stuckMsR, revMsR, encWarnR, encMissR, dt);
+
+    // Nếu MỘT trong hai encoder lỗi/mất xung/ngược chiều -> tắt PID trên CẢ 2 bánh để tránh quay tròn
+    bool forceOpenLoop = encWarnL || encWarnR || encMissL || encMissR;
+
+    int pwmL = computeSingleWheelPWM(w.left,  cmdVelL, measVelL, pidVelL, trimL, forceOpenLoop, dt);
+    int pwmR = computeSingleWheelPWM(w.right, cmdVelR, measVelR, pidVelR, trimR, forceOpenLoop, dt);
     setMotorPWM(pwmL, pwmR);
 }
 
@@ -417,13 +523,13 @@ float computeStraightAssistW(float dt) {
 void runManualMode(float dt) {
     if (manualDir != 'S' && (millis() - lastWebManualMs > WEB_MANUAL_MS)) {
         manualDir = 'S';
-        stopAllMotors();
+        setRobotTwist(0.0f, 0.0f, dt);
         return;
     }
 
     float scale = (float)manualPct / 100.0f;
     float vRef  = MAX_LINEAR_VEL * scale;
-    float wRef  = MAX_ANGULAR_VEL * scale * 0.70f;
+    float wRef  = MAX_ANGULAR_VEL * scale * 0.75f;
 
     if (manualDir == 'F') {
         setRobotTwist(vRef, computeStraightAssistW(dt), dt);
@@ -434,7 +540,7 @@ void runManualMode(float dt) {
     } else if (manualDir == 'R') {
         setRobotTwist(0.0f, -wRef, dt);
     } else {
-        stopAllMotors();
+        setRobotTwist(0.0f, 0.0f, dt);
     }
 }
 
@@ -450,16 +556,35 @@ void runLineMode(float dt) {
         }
     }
 
-    float error = (activeCount > 0) ? (weightedSum / (float)activeCount) : lastLineErr;
-    lastLineErr = error;
+    float baseV = MAX_LINEAR_VEL * ((float)manualPct / 100.0f) * 0.55f;
+    if (activeCount > 0) {
+        lineLostSinceMs = 0;
+        float error = weightedSum / (float)activeCount;
+        lastLineErr = error;
+        if (fabsf(error) > 0.2f) {
+            lastLineTurnSign = (error > 0.0f) ? -1 : 1;
+        }
+        float angularW = pidLine.compute(0.0f, error, dt);
+        float absErr = fabsf(error);
+        // Giảm tốc độ tiến liên tục theo độ cong (chuẩn Pololu / AGV, không giật ở ngưỡng cứng)
+        float speedFactor = constrain(1.0f - 0.42f * absErr, 0.18f, 1.0f);
+        setRobotTwist(baseV * speedFactor, angularW, dt);
+    } else {
+        // Mất vạch: reset PID (tránh derivative kick khi bắt lại vạch),
+        // đi thẳng qua khe đứt ngắn (<220ms), sau đó xoay tìm line theo chiều cuối (<2.8s), rồi dừng an toàn
+        pidLine.reset();
+        unsigned long now = millis();
+        if (lineLostSinceMs == 0) lineLostSinceMs = now;
+        unsigned long lostMs = now - lineLostSinceMs;
 
-    float angularW = pidLine.compute(0.0f, error, dt);
-    float linearV  = MAX_LINEAR_VEL * ((float)manualPct / 100.0f) * 0.70f;
-    if (activeCount == 0) {
-        // Mất vạch -> giảm tốc và xoay theo phía lệch cuối cùng
-        linearV = 0.08f;
+        if (lostMs < 220 && fabsf(lastLineErr) < 0.9f) {
+            setRobotTwist(baseV * 0.5f, 0.0f, dt);
+        } else if (lostMs < 2800) {
+            setRobotTwist(0.0f, (float)lastLineTurnSign * 1.45f, dt);
+        } else {
+            setRobotTwist(0.0f, 0.0f, dt);
+        }
     }
-    setRobotTwist(linearV, angularW, dt);
 }
 
 void runWaypointMode(float dt) {
@@ -479,18 +604,27 @@ void runWaypointMode(float dt) {
     float angleErr   = normalizeAngle(desiredYaw - yawRad);
     float angularW   = pidYaw.computeAngleError(angleErr, imu.ok ? imu.gz : 0.0f, dt);
 
-    if (fabsf(angleErr) > 0.30f) {
+    // Hysteresis tránh giật qua lại giữa xoay tại chỗ và chạy thẳng
+    if (fabsf(angleErr) > 0.45f) {
+        wpTurningInPlace = true;
+    } else if (fabsf(angleErr) < 0.18f) {
+        wpTurningInPlace = false;
+    }
+
+    if (wpTurningInPlace) {
         pidDist.reset();
-        float minTurnW = MAX_ANGULAR_VEL * 0.45f;
-        if (fabsf(angularW) < minTurnW) {
-            angularW = (angleErr > 0.0f) ? minTurnW : -minTurnW;
-        }
-        setRobotTwist(0.0f, angularW, dt);
+        // Xoay mượt theo tỷ lệ sai số góc, không ép tối thiểu quá lớn gây vọt lố
+        float magW = constrain(fabsf(angularW), 0.55f, 2.00f);
+        setRobotTwist(0.0f, (angleErr > 0.0f) ? magW : -magW, dt);
         return;
     }
 
-    float linearV = -pidDist.compute(0.0f, dist, dt);
-    linearV = constrain(linearV, 0.14f, MAX_LINEAR_VEL * ((float)manualPct / 100.0f));
+    // Biên dạng giảm tốc mượt sqrt(2 * a_decel * dist) chuẩn Nav2 RPP tránh lố đích / quay vòng
+    float maxV = MAX_LINEAR_VEL * ((float)manualPct / 100.0f);
+    float vBrake = sqrtf(2.0f * WAYPOINT_MAX_DECEL * dist);
+    float vProp  = pidDist.kp * dist;
+    float linearV = fminf(maxV, fminf(vBrake, vProp));
+    linearV = fmaxf(linearV, 0.06f) * fmaxf(0.0f, cosf(angleErr));
     setRobotTwist(linearV, angularW, dt);
 }
 
@@ -545,11 +679,14 @@ void handleCommandLine(const String& line) {
             pidVelR.reset();
             saveDirectionPrefs();
         }
+    } else if (line == "HB") {
+        // Heartbeat giữ kết nối UDP với Pi mà không chiếm quyền điều khiển Web ESP32
+        return;
     } else if (line == "RST") {
         posX = posY = yawRad = yawDeg = holdTargetYaw = 0.0f;
-        noInterrupts();
+        portENTER_CRITICAL(&encMux);
         encLeftCount = encRightCount = 0;
-        interrupts();
+        portEXIT_CRITICAL(&encMux);
         prevEncLeft = prevEncRight = 0;
     } else if (line == "IP" || line == "NET") {
         if (WiFi.status() == WL_CONNECTED) {
@@ -727,31 +864,31 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div class="pid-row">
       <div>Bánh xe</div>
-      <input type="number" id="vkp" step="10" value="140">
-      <input type="number" id="vki" step="10" value="120">
-      <input type="number" id="vkd" step="1" value="2">
+      <input type="number" id="vkp" step="10" value="180">
+      <input type="number" id="vki" step="10" value="140">
+      <input type="number" id="vkd" step="0.5" value="1.5">
     </div>
     <div class="pid-row">
       <div>Góc Yaw</div>
-      <input type="number" id="ykp" step="0.5" value="3.5">
-      <input type="number" id="yki" step="0.1" value="0.2">
-      <input type="number" id="ykd" step="0.1" value="0.25">
+      <input type="number" id="ykp" step="0.2" value="2.6">
+      <input type="number" id="yki" step="0.05" value="0.05">
+      <input type="number" id="ykd" step="0.05" value="0.22">
     </div>
     <div class="pid-row">
       <div>Dò line</div>
-      <input type="number" id="lkp" step="0.1" value="1.6">
-      <input type="number" id="lki" step="0.05" value="0.05">
-      <input type="number" id="lkd" step="0.05" value="0.35">
+      <input type="number" id="lkp" step="0.1" value="1.2">
+      <input type="number" id="lki" step="0.05" value="0.0">
+      <input type="number" id="lkd" step="0.05" value="0.28">
     </div>
     <div class="row" style="margin-top:6px;">
-      <div><label style="font-size:11px;">Min PWM (0..180)</label><input type="number" id="minPwmIn" value="95"></div>
+      <div><label style="font-size:11px;">Min PWM (0..180)</label><input type="number" id="minPwmIn" value="110"></div>
       <div style="display:flex;align-items:end;"><button class="btn-action" style="background:#15803d;" onclick="savePID()">LƯU PID &amp; PWM</button></div>
     </div>
   </div>
 </div>
 
 <script>
-let activeMode = 1, curDir = 'S', driveTimer = null, lastSwitchMs = 0;
+let activeMode = 1, curDir = 'S', driveTimer = null, lastSwitchMs = 0, pidSynced = false;
 
 function showPanel(m) {
   activeMode = m;
@@ -844,6 +981,13 @@ function updateStatus() {
     yaw.innerText = d.yaw.toFixed(1) + '°';
     gz.innerText  = d.gz.toFixed(1) + '°/s';
     minp.innerText = d.minp;
+    if (!pidSynced && d.vkp !== undefined) {
+      vkp.value = d.vkp; vki.value = d.vki; vkd.value = d.vkd;
+      ykp.value = d.ykp; yki.value = d.yki; ykd.value = d.ykd;
+      lkp.value = d.lkp; lki.value = d.lki; lkd.value = d.lkd;
+      minPwmIn.value = d.minp;
+      pidSynced = true;
+    }
     pos.innerText = `X: ${d.x.toFixed(2)} | Y: ${d.y.toFixed(2)} m` + (d.goal ? ' (TỚI ĐÍCH)' : '');
     alertTxt.innerText = d.alert ? 'BẬT' : 'TẮT';
     for (let i = 0; i < 5; i++) {
@@ -1028,8 +1172,8 @@ void setupWebServer() {
         }
         if (httpServer.hasArg("minp")) {
             minPwmDrive = constrain(httpServer.arg("minp").toInt(), 0, 200);
-            saveDirectionPrefs();
         }
+        savePidPrefs();
         pidVelL.reset(); pidVelR.reset(); pidYaw.reset(); pidLine.reset();
         httpServer.send(200, "text/plain", "OK");
     });
@@ -1043,6 +1187,7 @@ void setupWebServer() {
                 if (type == "line") sampleLine[ch] = val;
                 else if (type == "bg") sampleBg[ch] = val;
                 threshLine[ch] = (sampleLine[ch] + sampleBg[ch]) / 2;
+                saveLineCalPrefs();
             }
         }
         httpServer.send(200, "text/plain", "OK");
@@ -1062,9 +1207,9 @@ void setupWebServer() {
     httpServer.on("/reset", HTTP_GET, []() {
         posX = posY = yawRad = yawDeg = holdTargetYaw = 0.0f;
         goalReached = false;
-        noInterrupts();
+        portENTER_CRITICAL(&encMux);
         encLeftCount = encRightCount = 0;
-        interrupts();
+        portEXIT_CRITICAL(&encMux);
         prevEncLeft = prevEncRight = 0;
         stopAllMotors();
         httpServer.send(200, "text/plain", "OK");
@@ -1098,6 +1243,9 @@ void setupWebServer() {
         json += "\"gzs\":" + String(gyroZDirSign) + ",";
         json += "\"minp\":" + String(minPwmDrive) + ",";
         json += "\"trim\":" + String(motorTrimPct) + ",";
+        json += "\"vkp\":" + String(pidVelL.kp, 1) + ",\"vki\":" + String(pidVelL.ki, 1) + ",\"vkd\":" + String(pidVelL.kd, 2) + ",";
+        json += "\"ykp\":" + String(pidYaw.kp, 2) + ",\"yki\":" + String(pidYaw.ki, 2) + ",\"ykd\":" + String(pidYaw.kd, 2) + ",";
+        json += "\"lkp\":" + String(pidLine.kp, 2) + ",\"lki\":" + String(pidLine.ki, 2) + ",\"lkd\":" + String(pidLine.kd, 2) + ",";
         json += "\"gad\":" + String(gyroAutoDisabled ? "true" : "false") + ",";
         json += "\"ewl\":" + String(encWarnL ? "true" : "false") + ",";
         json += "\"ewr\":" + String(encWarnR ? "true" : "false") + ",";
@@ -1204,11 +1352,12 @@ void setup() {
     attachInterrupt(digitalPinToInterrupt(ENC_L_A), isrEncLeft, CHANGE);
     attachInterrupt(digitalPinToInterrupt(ENC_R_A), isrEncRight, CHANGE);
 
-    pidVelL.init(VEL_KP_DEF, VEL_KI_DEF, VEL_KD_DEF, -150.0f, 150.0f, 100.0f);
-    pidVelR.init(VEL_KP_DEF, VEL_KI_DEF, VEL_KD_DEF, -150.0f, 150.0f, 100.0f);
-    pidYaw.init (YAW_KP_DEF, YAW_KI_DEF, YAW_KD_DEF, -MAX_ANGULAR_VEL, MAX_ANGULAR_VEL, 1.0f);
-    pidDist.init(DIST_KP_DEF, DIST_KI_DEF, DIST_KD_DEF, -MAX_LINEAR_VEL, MAX_LINEAR_VEL, 0.3f);
-    pidLine.init(LINE_KP_DEF, LINE_KI_DEF, LINE_KD_DEF, -MAX_ANGULAR_VEL, MAX_ANGULAR_VEL, 1.0f);
+    pidVelL.init(VEL_KP_DEF, VEL_KI_DEF, VEL_KD_DEF, -150.0f, 150.0f, 1.0f, 0.25f);
+    pidVelR.init(VEL_KP_DEF, VEL_KI_DEF, VEL_KD_DEF, -150.0f, 150.0f, 1.0f, 0.25f);
+    pidYaw.init (YAW_KP_DEF, YAW_KI_DEF, YAW_KD_DEF, -MAX_ANGULAR_VEL, MAX_ANGULAR_VEL, 0.4f, 0.25f);
+    pidDist.init(DIST_KP_DEF, DIST_KI_DEF, DIST_KD_DEF, -MAX_LINEAR_VEL, MAX_LINEAR_VEL, 0.2f, 0.25f);
+    pidLine.init(LINE_KP_DEF, LINE_KI_DEF, LINE_KD_DEF, -MAX_ANGULAR_VEL, MAX_ANGULAR_VEL, 0.4f, 0.25f);
+    loadPidPrefs();
 
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
     Wire.setClock(400000);
@@ -1217,7 +1366,7 @@ void setup() {
 
     initWiFi();
 
-    lastControlMs   = millis();
+    lastControlUs   = micros();
     lastTelMs       = millis();
     lastThmMs       = millis();
     lastCmdMs       = millis();
@@ -1265,7 +1414,9 @@ void loop() {
             }
         } else {
             bool usbActive = (lastSerialRxMs > 0) && (now - lastSerialRxMs < 3000);
-            if (!usbActive && (now - lastWifiRetryMs >= 20000)) {
+            bool motorsIdle = (fabsf(cmdVelL) < CTRL_STOP_DEADBAND && fabsf(cmdVelR) < CTRL_STOP_DEADBAND);
+            // Chỉ retry wifiMulti.run() (có thể block 1-3s) khi xe đang đứng yên để không đóng băng vòng PID
+            if (!usbActive && motorsIdle && (now - lastWifiRetryMs >= 20000)) {
                 lastWifiRetryMs = now;
                 if (wifiMulti.run() == WL_CONNECTED) {
                     apModeActive = false;
@@ -1319,11 +1470,12 @@ void loop() {
     digitalWrite(LED_PIN, activeAlert ? HIGH : LOW);
     digitalWrite(BUZZER_PIN, activeAlert ? HIGH : LOW);
 
-    // 3. Vòng lặp PID & Odometry 50 Hz
-    if (now - lastControlMs >= CTRL_LOOP_MS) {
-        float dt = (now - lastControlMs) / 1000.0f;
+    // 3. Vòng lặp PID & Odometry 50 Hz (dùng micros() giảm jitter tính vận tốc & đạo hàm)
+    unsigned long nowUs = micros();
+    if (nowUs - lastControlUs >= (unsigned long)(CTRL_LOOP_MS * 1000UL)) {
+        float dt = (nowUs - lastControlUs) / 1000000.0f;
         if (dt <= 0.0f || dt > 0.2f) dt = 0.02f;
-        lastControlMs = now;
+        lastControlUs = nowUs;
 
         updateOdometryAndSensors(dt);
 
@@ -1335,19 +1487,28 @@ void loop() {
             if (currentMode == MODE_ROS_CMD) {
                 if (now - lastCmdMs > CMD_TIMEOUT_MS) {
                     rosWasStraight = false;
+                    rosPrevDirSign = 0;
                     stopAllMotors();
+                } else if (fabsf(targetRosVx) < CTRL_STOP_DEADBAND && fabsf(targetRosWz) < 0.02f) {
+                    rosWasStraight = false;
+                    rosPrevDirSign = 0;
+                    // Giảm tốc mượt về 0 khi lệnh dừng thường
+                    setRobotTwist(0.0f, 0.0f, dt);
                 } else {
                     float wzUse = targetRosWz;
-                    bool isStraight = (fabsf(targetRosVx) > 0.05f && fabsf(targetRosWz) < 0.02f);
+                    int dirSign = (targetRosVx > 0.05f) ? 1 : ((targetRosVx < -0.05f) ? -1 : 0);
+                    bool isStraight = (dirSign != 0 && fabsf(targetRosWz) < 0.02f);
                     if (isStraight) {
-                        if (!rosWasStraight) {
+                        if (!rosWasStraight || dirSign != rosPrevDirSign) {
                             holdTargetYaw = yawRad;
                             pidYaw.reset();
                             rosWasStraight = true;
+                            rosPrevDirSign = dirSign;
                         }
                         wzUse = computeStraightAssistW(dt);
                     } else {
                         rosWasStraight = false;
+                        rosPrevDirSign = 0;
                     }
                     setRobotTwist(targetRosVx, wzUse, dt);
                 }
@@ -1366,20 +1527,22 @@ void loop() {
     }
 
     // 4. Gửi Telemetry 20 Hz cho Pi 4 (Serial + UDP + UART2)
+    // Giữ nguyên 13 trường đầu để tương thích ngược, bổ sung posX, posY, yawRad (RK2 từ ESP32) ở cuối
     if (now - lastTelMs >= TELEMETRY_MS) {
         lastTelMs = now;
         ChassisVelocity vel = forwardDiffKinematics(measVelL, measVelR);
         bool relayState = (obstacleAlert || manualAlert);
 
-        char telBuf[192];
+        char telBuf[224];
         int len = snprintf(telBuf, sizeof(telBuf),
-                           "TEL,%.4f,0.0000,%.4f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%u,%.2f,%.2f,%d\n",
+                           "TEL,%.4f,0.0000,%.4f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%u,%.2f,%.2f,%d,%.4f,%.4f,%.5f\n",
                            vel.vx, vel.wz,
                            imu.ax, imu.ay, imu.az,
                            imu.gx, imu.gy, imu.gz,
                            lastLineMask,
                            thermal.max_temp, thermal.avg_temp,
-                           relayState ? 1 : 0);
+                           relayState ? 1 : 0,
+                           posX, posY, yawRad);
         if (len > 0) {
             sendPacketToOutputs(telBuf, (size_t)len);
         }
