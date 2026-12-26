@@ -42,6 +42,7 @@ class CameraVisionManager:
         self.infer_ms = 0.0
         self.last_boxes = []  # [(x1, y1, x2, y2, conf), ...]
         self.last_detect_time = 0.0
+        self.last_person_seen_time = 0.0
         self.person_detected = False
         self.person_count = 0
         self.person_max_conf = 0.0
@@ -308,6 +309,8 @@ class CameraVisionManager:
                 self.person_detected = detected
                 self.person_count = len(boxes)
                 self.person_max_conf = round(float(max_conf), 2)
+                if detected:
+                    self.last_person_seen_time = now
 
             if detected and (now - self.last_alert_save_time) >= 4.0:
                 self.last_alert_save_time = now
@@ -456,6 +459,7 @@ class CameraVisionManager:
                 'person_detected': self.person_detected,
                 'person_count': self.person_count,
                 'person_max_conf': self.person_max_conf,
+                'last_person_seen_time': self.last_person_seen_time,
                 'alerts_count': len(self.alerts),
             }
 

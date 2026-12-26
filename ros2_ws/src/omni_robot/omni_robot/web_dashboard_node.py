@@ -104,6 +104,12 @@ class WebDashboardNode(Node):
         self.last_web_cmd_time = 0.0
         self.web_active = False
 
+        # Tự tắt còi sau 10s kể từ lần cuối phát hiện người (chỉ áp dụng cho còi tự động)
+        self.person_alarm_timeout_sec = 10.0
+        self.person_alarm_active = False
+        self.person_alarm_until = 0.0
+        self.person_alarm_off_retries = 0
+
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.alarm_pub = self.create_publisher(Bool, 'alarm_cmd', 10)
         self.line_enable_pub = self.create_publisher(Bool, 'line_follow_enable', 10)
@@ -284,6 +290,10 @@ class WebDashboardNode(Node):
 
                 elif parsed.path == '/api/alarm':
                     on_val = qs.get('on', ['0'])[0].lower() in ('1', 'true', 'yes')
+                    with node_ref.lock:
+                        node_ref.person_alarm_active = False
+                        node_ref.person_alarm_until = 0.0
+                        node_ref.person_alarm_off_retries = 0
                     node_ref.alarm_pub.publish(Bool(data=on_val))
                     self._send_json({'ok': True, 'alarm': on_val})
 
@@ -406,6 +416,11 @@ class WebDashboardNode(Node):
 
     def _on_person_detected(self, alert_entry, trigger_alarm: bool):
         if trigger_alarm:
+            now = time.monotonic()
+            with self.lock:
+                self.person_alarm_active = True
+                self.person_alarm_until = now + self.person_alarm_timeout_sec
+                self.person_alarm_off_retries = 0
             self.alarm_pub.publish(Bool(data=True))
 
     def _map_cb(self, msg: OccupancyGrid):
@@ -480,6 +495,9 @@ class WebDashboardNode(Node):
         self.cam_mgr.set_config(vision_en, False)
         self.alarm_pub.publish(Bool(data=False))
         with self.lock:
+            self.person_alarm_active = False
+            self.person_alarm_until = 0.0
+            self.person_alarm_off_retries = 0
             self.state['alarm'] = False
 
         def _confirm_off():
@@ -739,6 +757,27 @@ class WebDashboardNode(Node):
 
     def _monitor_cb(self):
         now = time.monotonic()
+        # Tự tắt còi sau 10s không còn phát hiện người (chỉ khi còi do AI phát hiện người bật)
+        cam_st = self.cam_mgr.get_status()
+        with self.lock:
+            if self.person_alarm_active:
+                last_seen = cam_st.get('last_person_seen_time', 0.0)
+                if cam_st.get('person_detected') or last_seen > (self.person_alarm_until - self.person_alarm_timeout_sec):
+                    if last_seen > 0.0:
+                        self.person_alarm_until = max(self.person_alarm_until, last_seen + self.person_alarm_timeout_sec)
+                if now >= self.person_alarm_until:
+                    self.person_alarm_active = False
+                    self.person_alarm_off_retries = 3
+                    self.alarm_pub.publish(Bool(data=False))
+                    self.get_logger().info('Không phát hiện người sau 10s -> Tự động tắt còi')
+            elif self.person_alarm_off_retries > 0:
+                if self.state.get('alarm'):
+                    # Gửi lại tối đa 3 lần nếu ESP32 vẫn báo còi bật (tránh rơi gói UDP)
+                    self.alarm_pub.publish(Bool(data=False))
+                    self.person_alarm_off_retries -= 1
+                else:
+                    self.person_alarm_off_retries = 0
+
         with self.lidar_lock:
             proc_alive = self.lidar_proc is not None and self.lidar_proc.poll() is None
             user_disabled = self.lidar_user_disabled
