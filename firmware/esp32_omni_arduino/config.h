@@ -105,7 +105,7 @@
 // --- Đèn & Còi cảnh báo ---
 #define LED_PIN             4
 #define BUZZER_PIN          5
-#define BUZZER_ACTIVE_LOW   true    // true: LOW kêu, HIGH tắt (module còi/relay kích mức thấp)
+#define BUZZER_ACTIVE_LOW   false   // false: HIGH kêu, LOW tắt (Active-HIGH)
 
 // --- Cảnh báo nhiệt tự động (nếu gắn AMG8833) ---
 #define AUTO_THERMAL_ALARM  true
