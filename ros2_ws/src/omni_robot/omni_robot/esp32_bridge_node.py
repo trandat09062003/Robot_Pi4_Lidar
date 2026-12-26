@@ -32,7 +32,7 @@ class Esp32BridgeNode(Node):
         self.declare_parameter('use_imu_yaw', False)
         self.declare_parameter('cmd_rate_hz', 25.0)
         self.declare_parameter('max_linear_vel', 0.55)
-        self.declare_parameter('max_angular_vel', 2.80)
+        self.declare_parameter('max_angular_vel', 4.50)
         self.declare_parameter('use_mcu_pose', True)
 
         self.transport = str(self.get_parameter('transport').value).strip().lower()

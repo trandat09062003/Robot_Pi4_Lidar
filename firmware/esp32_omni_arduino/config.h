@@ -41,12 +41,16 @@
 #define METERS_PER_TICK     ((PI * WHEEL_DIAMETER) / TICKS_PER_REV)
 
 #define MAX_LINEAR_VEL      0.55f   // Vận tốc thẳng tối đa (m/s)
-#define MAX_ANGULAR_VEL     2.80f   // Vận tốc góc tối đa (rad/s) chuẩn xe nhỏ (tham khảo TurtleBot3 Burger 2.84)
+#define MAX_ANGULAR_VEL     4.50f   // Vận tốc góc tối đa (rad/s) đủ lực quay tại chỗ với L298N + 2 bánh tự lựa
 #define MAX_WHEEL_ACCEL     1.8f    // Giới hạn gia tốc bánh khi tăng tốc (m/s^2) - êm, không trượt
 #define MAX_WHEEL_DECEL     3.0f    // Giới hạn giảm tốc bánh khi phanh thường (m/s^2) - không chúi đầu
 #define CTRL_STOP_DEADBAND  0.015f  // Vùng chết vận tốc dừng (m/s)
-#define VEL_FF_RAMP_SPEED   0.06f   // Ngưỡng vận tốc tăng dần bù ma sát tĩnh (tránh giật nhảy ở tốc độ thấp)
-#define MIN_PWM_DRIVE_DEF   110     // Ngưỡng PWM tối thiểu thắng ma sát L298N (0..255)
+#define VEL_FF_RAMP_SPEED   0.04f   // Rút ngắn vùng ramp để bánh bắt đầu có lực ngay ở tốc độ thấp
+#define MIN_PWM_DRIVE_DEF   120     // Ngưỡng PWM tối thiểu thắng ma sát L298N khi đi thẳng (0..255)
+#define MIN_PWM_TURN_DEF    185     // Ngưỡng PWM tối thiểu khi quay tại chỗ (thắng ma sát ngang 2 bánh tự lựa)
+#define KICK_PWM_DRIVE      215     // Xung kích khởi động motor khi đi thẳng từ đứng yên (0..255)
+#define KICK_PWM_TURN       255     // Xung kích khởi động tối đa khi quay trái/phải/quay đầu 180° (0..255)
+#define KICK_DURATION_MS    220     // Thời lượng xung kích thắng ma sát tĩnh (ms)
 #define GOAL_TOLERANCE      0.05f   // Sai số dừng tới tọa độ đích (5cm)
 #define WAYPOINT_MAX_DECEL  0.45f   // Gia tốc giảm tốc khi tiếp cận waypoint (m/s^2)
 

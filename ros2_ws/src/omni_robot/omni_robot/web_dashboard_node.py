@@ -20,6 +20,7 @@ from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32, String
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformListener
 
+from omni_robot.avoidance import ObstacleAvoider, TurnKickHelper, compute_scan_sectors
 from omni_robot.map_patrol import MapPatrolManager
 from omni_robot.vision_detector import CameraVisionManager
 from omni_robot import wifi_manager
@@ -61,16 +62,22 @@ class WebDashboardNode(Node):
 
         self.mode = 'manual'
         self.auto_speed = 0.24
-        self.sectors = {'front': 99.0, 'corridor_front': 99.0, 'rear': 99.0, 'left': 99.0, 'right': 99.0}
-        self._avoid_dir = 0.0
-        self._avoid_until = 0.0
-        self._backup_until = 0.0
+        self.sectors = {
+            'front': 99.0, 'corridor_front': 99.0,
+            'front_left': 99.0, 'front_right': 99.0,
+            'left': 99.0, 'right': 99.0,
+            'rear': 99.0, 'corridor_rear': 99.0,
+            'left_clear': 2.5, 'right_clear': 2.5,
+        }
+        self.avoider = ObstacleAvoider()
+        self.manual_turn_kick = TurnKickHelper(kick_wz=3.20, kick_duration=0.22, min_turn_wz=2.50)
         self._prev_auto_vx = 0.0
         self._prev_auto_wz = 0.0
 
         self.state = {
             'x': 0.0, 'y': 0.0, 'yaw': 0.0,
             'map_x': 0.0, 'map_y': 0.0, 'map_yaw': 0.0,
+            'pose_frame': 'odom',
             'vx': 0.0, 'vy': 0.0, 'wz': 0.0,
             'max_temp': 0.0, 'avg_temp': 0.0,
             'thermal': [0.0] * 64,
@@ -82,10 +89,12 @@ class WebDashboardNode(Node):
             'scan_hz': 0.0,
             'scan_nearest': None,
             'scan_nearest_deg': 0,
-            'scan_sectors': {'front': None, 'rear': None, 'left': None, 'right': None},
+            'scan_sectors': {'front': None, 'corridor_front': None, 'front_left': None, 'front_right': None, 'rear': None, 'left': None, 'right': None},
             'lidar_on': False,
             'lidar_status': 'stopped',
             'lidar_msg': '',
+            'avoid_status': 'idle',
+            'avoid_msg': '',
             'mode': 'manual',
         }
 
@@ -431,14 +440,15 @@ class WebDashboardNode(Node):
         self.map_mgr.stop_patrol()
         with self.lock:
             self.mode = mode
-            self.auto_speed = max(0.10, min(0.50, speed))
+            self.auto_speed = max(0.12, min(0.50, speed))
             self.web_active = False
             self.web_vx = self.web_vy = self.web_wz = 0.0
-            self._avoid_dir = 0.0
-            self._avoid_until = 0.0
-            self._backup_until = 0.0
+            self.avoider.reset()
+            self.manual_turn_kick.reset()
             self._prev_auto_vx = 0.0
             self._prev_auto_wz = 0.0
+            self.state['avoid_status'] = 'idle'
+            self.state['avoid_msg'] = ''
             self.state['mode'] = mode
 
         self.line_enable_pub.publish(Bool(data=(mode == 'auto_line')))
@@ -453,11 +463,12 @@ class WebDashboardNode(Node):
             self.mode = 'manual'
             self.web_active = False
             self.web_vx = self.web_vy = self.web_wz = 0.0
-            self._avoid_dir = 0.0
-            self._avoid_until = 0.0
-            self._backup_until = 0.0
+            self.avoider.reset()
+            self.manual_turn_kick.reset()
             self._prev_auto_vx = 0.0
             self._prev_auto_wz = 0.0
+            self.state['avoid_status'] = 'idle'
+            self.state['avoid_msg'] = ''
             self.state['mode'] = 'manual'
         self.line_enable_pub.publish(Bool(data=False))
         self._publish_twist(0.0, 0.0, 0.0)
@@ -481,16 +492,20 @@ class WebDashboardNode(Node):
 
     def set_web_cmd(self, vx: float, vy: float, wz: float):
         vx = max(-0.55, min(0.55, float(vx)))
-        wz = max(-2.50, min(2.50, float(wz)))
+        wz = max(-4.50, min(4.50, float(wz)))
+        now = time.monotonic()
         with self.lock:
             if self.mode != 'manual':
                 return
+            wz_out = self.manual_turn_kick.apply(vx, wz, now) if (abs(vx) > 1e-3 or abs(wz) > 1e-3) else 0.0
+            if abs(vx) <= 1e-3 and abs(wz) <= 1e-3:
+                self.manual_turn_kick.reset()
             self.web_vx = vx
             self.web_vy = 0.0  # Robot 2 bánh vi sai không có vy
-            self.web_wz = wz
-            self.last_web_cmd_time = time.monotonic()
+            self.web_wz = wz_out
+            self.last_web_cmd_time = now
             self.web_active = True
-        self._publish_twist(vx, 0.0, wz)
+        self._publish_twist(vx, 0.0, wz_out)
 
     def _publish_twist(self, vx: float, vy: float, wz: float):
         msg = Twist()
@@ -509,11 +524,13 @@ class WebDashboardNode(Node):
                 self.state['map_x'] = round(tf.transform.translation.x, 3)
                 self.state['map_y'] = round(tf.transform.translation.y, 3)
                 self.state['map_yaw'] = round(yaw, 3)
+                self.state['pose_frame'] = 'map'
         except Exception:
             with self.lock:
                 self.state['map_x'] = self.state['x']
                 self.state['map_y'] = self.state['y']
                 self.state['map_yaw'] = self.state['yaw']
+                self.state['pose_frame'] = 'odom'
 
     def _control_loop_cb(self):
         self._update_map_pose_from_tf()
@@ -543,51 +560,25 @@ class WebDashboardNode(Node):
 
         if mode == 'auto_avoid':
             if scan_age > 1.5:
-                self._prev_auto_vx = 0.0
-                self._prev_auto_wz = 0.0
+                with self.lock:
+                    self._prev_auto_vx = 0.0
+                    self._prev_auto_wz = 0.0
+                    self.avoider.reset()
+                    self.state['avoid_status'] = 'no_scan'
+                    self.state['avoid_msg'] = 'Mất tín hiệu /scan từ LiDAR -> Tạm dừng an toàn!'
                 self._publish_twist(0.0, 0.0, 0.0)
                 return
             now = time.monotonic()
-            front = min(sec['front'], sec.get('corridor_front', 99.0))
-            left, right, rear = sec['left'], sec['right'], sec['rear']
-
             with self.lock:
-                # Tự tránh vật cản có hysteresis chốt hướng + phục hồi khi kẹt ngõ cụt
-                if now < self._backup_until:
-                    turn_dir = self._avoid_dir if self._avoid_dir != 0.0 else 1.0
-                    tgt_vx = -0.10 if rear > 0.35 else 0.0
-                    tgt_wz = 0.50 * turn_dir
-                elif front < 0.38:
-                    if self._avoid_dir == 0.0:
-                        self._avoid_dir = -1.0 if left < right else 1.0
-                    self._avoid_until = now + 0.60
-                    if front < 0.26 and left < 0.38 and right < 0.38 and rear > 0.38:
-                        self._backup_until = now + 0.65
-                        tgt_vx, tgt_wz = -0.10, 0.50 * self._avoid_dir
-                    else:
-                        tgt_vx, tgt_wz = 0.0, 0.78 * self._avoid_dir
-                elif front < 0.72:
-                    if self._avoid_dir == 0.0:
-                        self._avoid_dir = -1.0 if left < right else 1.0
-                    self._avoid_until = now + 0.45
-                    tgt_vx, tgt_wz = 0.08, 0.62 * self._avoid_dir
-                elif self._avoid_dir != 0.0 and now < self._avoid_until:
-                    tgt_vx, tgt_wz = min(auto_spd, 0.16), 0.25 * self._avoid_dir
-                else:
-                    self._avoid_dir = 0.0
-                    wz_adj = 0.0
-                    if left < 0.38 and left < right:
-                        wz_adj = -0.32
-                    elif right < 0.38 and right < left:
-                        wz_adj = 0.32
-                    tgt_vx, tgt_wz = auto_spd, wz_adj
-
-                # Slew-rate smoothing (chu kỳ 10Hz) để chuyển động êm, không giật cục
-                dv_max, dw_max = 0.08, 0.35
+                tgt_vx, tgt_wz, astate, amsg, _ = self.avoider.step(sec, auto_spd, now)
+                # Slew nhẹ cho vx để êm, nhưng cho phép wz đạt đủ lực kích quay ngay khi bắt đầu né
+                dv_max = 0.14
                 out_vx = self._prev_auto_vx + max(-dv_max, min(dv_max, tgt_vx - self._prev_auto_vx))
-                out_wz = self._prev_auto_wz + max(-dw_max, min(dw_max, tgt_wz - self._prev_auto_wz))
+                out_wz = tgt_wz
                 self._prev_auto_vx = out_vx
                 self._prev_auto_wz = out_wz
+                self.state['avoid_status'] = astate
+                self.state['avoid_msg'] = amsg
 
             self._publish_twist(out_vx, 0.0, out_wz)
             return
@@ -598,6 +589,7 @@ class WebDashboardNode(Node):
             with self.lock:
                 self.web_active = False
                 self.web_vx = self.web_vy = self.web_wz = 0.0
+                self.manual_turn_kick.reset()
             self._publish_twist(0.0, 0.0, 0.0)
         elif abs(vx) > 1e-3 or abs(vy) > 1e-3 or abs(wz) > 1e-3:
             self._publish_twist(vx, vy, wz)
@@ -626,58 +618,29 @@ class WebDashboardNode(Node):
                 self.scan_hz = inst_hz if self.scan_hz == 0.0 else (0.75 * self.scan_hz + 0.25 * inst_hz)
         self.prev_scan_cb_time = now
 
-        step = max(1, n // 220)
-        pts = []
-        valid_total = 0
-        front = corridor_front = rear = left = right = 99.0
-        nearest = 99.0
-        nearest_deg = 0
+        sectors, pts, valid_total, nearest, nearest_deg = compute_scan_sectors(
+            msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min, msg.range_max, max_pts=220
+        )
 
-        for i in range(n):
-            r = msg.ranges[i]
-            if not (msg.range_min <= r <= msg.range_max and math.isfinite(r)):
-                continue
-            valid_total += 1
-            ang = msg.angle_min + i * msg.angle_increment
-            deg = math.degrees(math.atan2(math.sin(ang), math.cos(ang)))
-            px = r * math.cos(ang)
-            py = r * math.sin(ang)
-            if r < nearest:
-                nearest = r
-                nearest_deg = int(round(deg))
-            # Hành lang an toàn phía trước (tránh quẹt góc thân xe mà sector ±30° bỏ sót)
-            if px > 0.05 and abs(py) <= 0.24:
-                corridor_front = min(corridor_front, px)
-            if abs(deg) <= 30.0:
-                front = min(front, r)
-            elif 30.0 < deg <= 135.0:
-                left = min(left, r)
-            elif -135.0 <= deg < -30.0:
-                right = min(right, r)
-            else:
-                rear = min(rear, r)
-            if i % step == 0 and r <= 12.0:
-                pts.append([round(px, 2), round(py, 2)])
+        def _r(val):
+            return round(val, 2) if val < 50.0 else None
 
         with self.lock:
             self.last_scan_time = now
-            self.sectors = {
-                'front': front,
-                'corridor_front': corridor_front,
-                'rear': rear,
-                'left': left,
-                'right': right,
-            }
+            self.sectors = sectors
             self.state['scan_pts'] = pts
             self.state['scan_total'] = valid_total
             self.state['scan_hz'] = round(self.scan_hz, 1)
             self.state['scan_nearest'] = round(nearest, 2) if nearest < 50.0 else None
             self.state['scan_nearest_deg'] = nearest_deg
             self.state['scan_sectors'] = {
-                'front': round(front, 2) if front < 50.0 else None,
-                'rear': round(rear, 2) if rear < 50.0 else None,
-                'left': round(left, 2) if left < 50.0 else None,
-                'right': round(right, 2) if right < 50.0 else None,
+                'front': _r(min(sectors['front'], sectors['corridor_front'])),
+                'corridor_front': _r(sectors['corridor_front']),
+                'front_left': _r(sectors['front_left']),
+                'front_right': _r(sectors['front_right']),
+                'rear': _r(sectors['rear']),
+                'left': _r(sectors['left']),
+                'right': _r(sectors['right']),
             }
             self.state['lidar_on'] = True
             self.state['lidar_status'] = 'running'
@@ -712,13 +675,16 @@ class WebDashboardNode(Node):
                 self.state['scan_total'] = 0
                 self.state['scan_hz'] = 0.0
                 self.state['scan_nearest'] = None
-                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['scan_sectors'] = {'front': None, 'corridor_front': None, 'front_left': None, 'front_right': None, 'rear': None, 'left': None, 'right': None}
                 self.state['lidar_on'] = False
                 self.state['lidar_status'] = 'stopped'
                 self.state['lidar_msg'] = ''
                 if self.mode == 'auto_avoid':
                     self.mode = 'manual'
                     self.state['mode'] = 'manual'
+                    self.state['avoid_status'] = 'idle'
+                    self.state['avoid_msg'] = ''
+                    self.avoider.reset()
                     self._publish_twist(0.0, 0.0, 0.0)
             return {'ok': True, 'lidar_on': False, 'lidar_status': 'stopped'}
 
@@ -810,7 +776,7 @@ class WebDashboardNode(Node):
                 self.state['scan_total'] = 0
                 self.state['scan_hz'] = 0.0
                 self.state['scan_nearest'] = None
-                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['scan_sectors'] = {'front': None, 'corridor_front': None, 'front_left': None, 'front_right': None, 'rear': None, 'left': None, 'right': None}
                 self.state['lidar_on'] = False
                 self.state['lidar_status'] = 'stopped'
             elif proc_alive or ext_alive:
@@ -821,7 +787,7 @@ class WebDashboardNode(Node):
                 self.state['scan_total'] = 0
                 self.state['scan_hz'] = 0.0
                 self.state['scan_nearest'] = None
-                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['scan_sectors'] = {'front': None, 'corridor_front': None, 'front_left': None, 'front_right': None, 'rear': None, 'left': None, 'right': None}
                 self.state['lidar_on'] = False
                 if self.state['lidar_status'] != 'error':
                     if not ever_seen and (now - self.start_time) > 15.0 and os.path.exists('/dev/ydlidar'):

@@ -188,16 +188,33 @@
     }
     @media (max-width: 900px) { .map-layout { grid-template-columns: 1fr; } }
     canvas#mapCanvas {
-      width: 100%; height: 420px; display: block;
-      background: #060a14; border: 1px solid var(--border); border-radius: 12px; cursor: crosshair;
+      width: 100%; height: 430px; display: block;
+      background: #060a14; border: 1px solid var(--border); border-radius: 12px;
+      cursor: crosshair; touch-action: none;
     }
+    .map-stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px;
+      background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 10px; margin-bottom: 10px; font-size: 0.78rem;
+    }
+    .map-stats .ms-item { display: flex; flex-direction: column; gap: 2px; }
+    .map-stats .ms-lbl { color: var(--muted); font-size: 0.72rem; }
+    .map-stats .ms-val { color: #f8fafc; font-weight: 700; font-family: ui-monospace, monospace; }
     .wp-list {
       max-height: 210px; overflow-y: auto; background: var(--panel2);
       border: 1px solid var(--border); border-radius: 9px; padding: 8px;
       font-size: 0.8rem; font-family: ui-monospace, monospace;
     }
-    .wp-item { display: flex; justify-content: space-between; padding: 4px 6px; border-bottom: 1px solid rgba(36,50,74,0.5); }
+    .wp-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 6px; border-bottom: 1px solid rgba(36,50,74,0.5); }
     .wp-item.curr { background: rgba(34, 197, 94, 0.18); color: #86efac; border-radius: 4px; }
+    .wp-del {
+      background: transparent; border: 1px solid rgba(239,68,68,.4); color: #fca5a5;
+      border-radius: 4px; cursor: pointer; font-size: 0.72rem; padding: 1px 6px;
+    }
+    .wp-del:hover { background: rgba(239,68,68,.25); }
+    .dist-danger { color: #f87171 !important; }
+    .dist-warn { color: #fbbf24 !important; }
+    .dist-ok { color: #4ade80 !important; }
 
     .heatmap { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; max-width: 260px; margin: 6px auto; }
     .cell { aspect-ratio: 1 / 1; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 0.64rem; font-weight: 700; }
@@ -264,9 +281,10 @@
         <input id="linSp" type="range" min="0.10" max="0.55" step="0.05" value="0.30" oninput="linVal.textContent=(+this.value).toFixed(2)" />
       </div>
       <div class="slider-row">
-        <span>Tốc độ xoay: <b id="angVal">0.80</b> rad/s</span>
-        <input id="angSp" type="range" min="0.20" max="2.00" step="0.10" value="0.80" oninput="angVal.textContent=(+this.value).toFixed(2)" />
+        <span>Tốc độ xoay: <b id="angVal">2.50</b> rad/s</span>
+        <input id="angSp" type="range" min="1.00" max="4.00" step="0.10" value="2.50" oninput="angVal.textContent=(+this.value).toFixed(2)" />
       </div>
+      <div class="hint" style="margin:0 0 6px;">⚡ Quay tại chỗ dùng lực cao + xung kích khởi động để thắng ma sát 2 bánh tự lựa.</div>
 
       <div id="drivePad" class="pad">
         <button class="ctrl" data-c="1,0,0.7">↖ Tiến-Trái</button>
@@ -373,13 +391,29 @@
         <button class="btn-sm" onclick="saveMap()">💾 Lưu Bản Đồ</button>
         <select id="savedMapsSel"><option value="">-- Chọn bản đồ đã lưu --</option></select>
         <button class="btn-sm" onclick="loadMap()">📂 Tải Bản Đồ</button>
-        <span id="mapMetaInfo" class="hint" style="margin:0;">Nguồn bản đồ: Chưa có (bật SLAM hoặc dùng lưới tọa độ trực tiếp)</span>
       </div>
+
+      <div class="map-stats">
+        <div class="ms-item"><span class="ms-lbl">Nguồn &amp; Khung tọa độ</span><span class="ms-val" id="msSource">Lưới tọa độ (Odom)</span></div>
+        <div class="ms-item"><span class="ms-lbl">Kích thước thực bản đồ</span><span class="ms-val" id="msSize">10.0 × 10.0 m</span></div>
+        <div class="ms-item"><span class="ms-lbl">Diện tích quét / trống</span><span class="ms-val" id="msArea">-- / -- m²</span></div>
+        <div class="ms-item"><span class="ms-lbl">Độ phân giải / Tỉ lệ</span><span class="ms-val" id="msScale">Lưới 1.0 m/ô</span></div>
+        <div class="ms-item"><span class="ms-lbl">Tổng lộ trình tuần tra</span><span class="ms-val" id="msRoute">0.00 m</span></div>
+      </div>
+
+      <div id="mapWarnBox" class="alert-inline"></div>
 
       <div class="map-layout">
         <div>
-          <canvas id="mapCanvas" width="700" height="420"></canvas>
-          <div class="hint">Nhấn trực tiếp lên bản đồ 2D để đặt các điểm tuần tra <b>P1, P2, P3...</b> (Chấm xanh lá = Robot hiện tại).</div>
+          <div class="toolbar" style="margin-bottom:6px;">
+            <button class="btn-sm" onclick="zoomMap(1.35)">🔍+ Phóng to</button>
+            <button class="btn-sm" onclick="zoomMap(1/1.35)">🔍- Thu nhỏ</button>
+            <button class="btn-sm" onclick="fitMapView()">🎯 Vừa bản đồ</button>
+            <button class="btn-sm" onclick="centerOnRobot()">🏠 Về xe</button>
+            <span id="cursorCoord" class="hint" style="margin:0 0 0 auto;font-family:ui-monospace,monospace;">Con trỏ: --</span>
+          </div>
+          <canvas id="mapCanvas" width="700" height="430"></canvas>
+          <div class="hint"><b>Nhấn/chạm</b> lên bản đồ để đặt điểm tuần tra <b>P1, P2, P3...</b> · <b>Kéo thả</b> để di chuyển bản đồ · <b>Cuộn chuột</b> để zoom · Chấm xanh lá = Robot · Chấm xanh dương = Tia LiDAR trực tiếp.</div>
         </div>
 
         <div>
@@ -420,13 +454,25 @@
   let currentMode = 'manual';
   let camStreaming = false;
   let waypoints = [];
+  let wpLocalDirty = false;
+  let wpSyncInFlight = false;
+  let wpSyncAgain = false;
+  let lastServerWpVer = 0;
   let patrolIdx = 0;
-  let mapState = { map_version: 0, map_width: 0, map_height: 0, map_res: 0.05, origin_x: -5.0, origin_y: -5.0 };
+  let mapState = { map_version: 0, map_width: 0, map_height: 0, map_res: 0.05, origin_x: -5.0, origin_y: -5.0, content_bounds: null };
   let mapImage = new Image();
   let mapImgVersion = -1;
   let robotPose = { x: 0, y: 0, yaw: 0 };
+  let poseFrame = 'odom';
+  let latestScanPts = [];
+  let latestAvoidMsg = '';
+  let latestPatrolMsg = '';
   let lastAlertsCount = -1;
   const activeKeys = new Set();
+
+  // Interactive 2D map viewport (center in world meters + pixels per meter)
+  const mapView = { cx: 0.0, cy: 0.0, pxPerMeter: 56.0, initialized: false, hoverWorld: null };
+  let mapDrag = { down: false, moved: false, startX: 0, startY: 0, startCx: 0, startCy: 0, pointerId: null };
 
   function sendVel(kx, ky, kz) {
     if (currentMode !== 'manual') return;
@@ -481,10 +527,12 @@
       banner.textContent = '🤖 Đang chạy TỰ ĐỘNG DÒ LINE 5 kênh.'; banner.className = 'mode-banner show';
     } else if (currentMode === 'auto_avoid') {
       tag.textContent = 'TỰ HÀNH LIDAR'; pad.className = 'pad disabled';
-      banner.textContent = '🤖 Đang chạy TỰ HÀNH TRÁNH VẬT CẢN bằng LiDAR 360°.'; banner.className = 'mode-banner show';
+      banner.textContent = latestAvoidMsg ? `🤖 ${latestAvoidMsg}` : '🤖 Đang chạy TỰ HÀNH TRÁNH VẬT CẢN bằng LiDAR 360°.';
+      banner.className = 'mode-banner show';
     } else if (currentMode === 'patrol') {
       tag.textContent = 'TUẦN TRA BẢN ĐỒ'; pad.className = 'pad disabled';
-      banner.textContent = '🗺️ Đang TUẦN TRA LỘ TRÌNH trên bản đồ 2D (tự tránh vật cản & phát hiện người).'; banner.className = 'mode-banner show';
+      banner.textContent = latestPatrolMsg ? `🗺️ ${latestPatrolMsg}` : '🗺️ Đang TUẦN TRA LỘ TRÌNH trên bản đồ 2D (tự tránh vật cản & phát hiện người).';
+      banner.className = 'mode-banner show';
     } else {
       tag.textContent = 'THỦ CÔNG'; pad.className = 'pad'; banner.className = 'mode-banner';
     }
@@ -616,8 +664,22 @@
   function clearAlerts() { fetch('/api/alerts/clear').then(() => refreshAlerts()).catch(() => {}); }
 
   // SLAM & Map Patrol
+  function setMapWarn(msg) {
+    const box = document.getElementById('mapWarnBox');
+    if (msg) {
+      box.textContent = msg;
+      box.className = 'alert-inline show';
+    } else {
+      box.textContent = '';
+      box.className = 'alert-inline';
+    }
+  }
+
   function toggleSlam() {
-    fetch(`/api/slam?on=${slamOn ? 0 : 1}`).then(r => r.json()).catch(() => {});
+    fetch(`/api/slam?on=${slamOn ? 0 : 1}`)
+      .then(r => r.json())
+      .then(d => { if (!d.ok) setMapWarn(d.error || 'Không bật được SLAM'); })
+      .catch(() => {});
   }
   function saveMap() {
     const nm = document.getElementById('mapNameInput').value || 'my_map';
@@ -629,24 +691,62 @@
     const nm = document.getElementById('savedMapsSel').value;
     if (!nm) return;
     fetch(`/api/map/load?name=${encodeURIComponent(nm)}`).then(r => r.json()).then(d => {
-      if (!d.ok) alert(d.error || 'Không tải được bản đồ');
+      if (!d.ok) {
+        alert(d.error || 'Không tải được bản đồ');
+      } else {
+        mapView.initialized = false;
+        setMapWarn('');
+      }
     }).catch(() => {});
   }
 
-  function syncWaypoints() {
-    const loop = document.getElementById('loopChk').checked ? 1 : 0;
-    fetch('/api/patrol/waypoints', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ waypoints, loop: !!loop }),
-    }).catch(() => {});
+  async function syncWaypoints() {
+    wpLocalDirty = true;
     renderWaypointList();
+    drawMap2D();
+    if (wpSyncInFlight) {
+      wpSyncAgain = true;
+      return;
+    }
+    wpSyncInFlight = true;
+    try {
+      do {
+        wpSyncAgain = false;
+        const loop = document.getElementById('loopChk').checked;
+        const payload = waypoints.map(w => ({ x: +w.x.toFixed(3), y: +w.y.toFixed(3) }));
+        const r = await fetch('/api/patrol/waypoints', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ waypoints: payload, loop }),
+        });
+        const d = await r.json();
+        if (d.waypoints_version !== undefined && d.waypoints_version > lastServerWpVer) {
+          lastServerWpVer = d.waypoints_version;
+        }
+        if (d.warnings && d.warnings.length > 0) {
+          setMapWarn('⚠️ ' + d.warnings.join(' · '));
+        } else if (mapState.slam_error) {
+          setMapWarn('⚠️ SLAM lỗi: ' + mapState.slam_error);
+        } else {
+          setMapWarn('');
+        }
+      } while (wpSyncAgain);
+      wpLocalDirty = false;
+    } catch (e) {
+      // Keep local dirty flag so pollState doesn't erase user waypoints on transient error
+    } finally {
+      wpSyncInFlight = false;
+    }
   }
   function addRobotWaypoint() {
     waypoints.push({ x: +robotPose.x.toFixed(2), y: +robotPose.y.toFixed(2) });
     syncWaypoints();
   }
   function popWaypoint() { waypoints.pop(); syncWaypoints(); }
+  function removeWaypoint(idx) {
+    waypoints.splice(idx, 1);
+    syncWaypoints();
+  }
   function clearWaypoints() { waypoints = []; syncWaypoints(); }
 
   function startPatrol() {
@@ -654,6 +754,13 @@
     alertBox.className = 'alert-inline';
     const loop = document.getElementById('loopChk').checked;
     const spd = parseFloat(document.getElementById('linSp').value) || 0.24;
+    if (!waypoints.length) {
+      const msg = 'Hãy nhấn lên bản đồ 2D để chọn ít nhất 1 điểm tuần tra!';
+      alertBox.textContent = msg;
+      alertBox.className = 'alert-inline show';
+      setMapWarn('⚠️ ' + msg);
+      return;
+    }
     fetch('/api/patrol/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -663,95 +770,299 @@
         alertBox.textContent = d.error || 'Không thể bắt đầu tuần tra';
         alertBox.className = 'alert-inline show';
       } else {
+        if (d.waypoints_version !== undefined && d.waypoints_version > lastServerWpVer) {
+          lastServerWpVer = d.waypoints_version;
+        }
+        wpLocalDirty = false;
         currentMode = 'patrol';
         renderModeUI();
       }
     }).catch(() => {});
   }
 
-  function renderWaypointList() {
-    document.getElementById('wpCountTag').textContent = `${waypoints.length} điểm`;
-    const list = document.getElementById('wpList');
-    if (!waypoints.length) {
-      list.innerHTML = 'Chưa có điểm nào. Hãy click lên bản đồ 2D bên trái.';
-      return;
+  function computeRouteLength() {
+    if (waypoints.length < 2) return 0;
+    let total = 0;
+    for (let i = 1; i < waypoints.length; i++) {
+      total += Math.hypot(waypoints[i].x - waypoints[i - 1].x, waypoints[i].y - waypoints[i - 1].y);
     }
-    list.innerHTML = waypoints.map((w, i) => `
-      <div class="wp-item ${currentMode === 'patrol' && i === patrolIdx ? 'curr' : ''}">
-        <span><b>P${i + 1}</b></span>
-        <span>x=${w.x.toFixed(2)}m, y=${w.y.toFixed(2)}m</span>
-      </div>
-    `).join('');
+    if (document.getElementById('loopChk').checked && waypoints.length > 2) {
+      total += Math.hypot(waypoints[0].x - waypoints[waypoints.length - 1].x, waypoints[0].y - waypoints[waypoints.length - 1].y);
+    }
+    return total;
   }
 
-  function getMapTransform(canvas) {
-    const cw = canvas.width, ch = canvas.height;
-    if (mapState.map_width > 0 && mapState.map_height > 0) {
-      const mw = mapState.map_width * mapState.map_res;
-      const mh = mapState.map_height * mapState.map_res;
-      const scale = Math.min((cw - 24) / mw, (ch - 24) / mh);
-      const drawW = mw * scale, drawH = mh * scale;
-      const offX = (cw - drawW) / 2, offY = (ch - drawH) / 2;
-      return {
-        hasImg: true, scale, drawW, drawH, offX, offY,
-        ox: mapState.origin_x, oy: mapState.origin_y, mw, mh,
-        worldToCanvas: (wx, wy) => [
-          offX + (wx - mapState.origin_x) * scale,
-          offY + drawH - (wy - mapState.origin_y) * scale,
-        ],
-        canvasToWorld: (cx, cy) => [
-          mapState.origin_x + (cx - offX) / scale,
-          mapState.origin_y + (offY + drawH - cy) / scale,
-        ],
-      };
+  function renderWaypointList() {
+    document.getElementById('wpCountTag').textContent = `${waypoints.length} điểm`;
+    document.getElementById('msRoute').textContent = `${computeRouteLength().toFixed(2)} m`;
+    const list = document.getElementById('wpList');
+    if (!waypoints.length) {
+      list.innerHTML = 'Chưa có điểm nào. Hãy nhấn lên bản đồ 2D bên trái.';
+      return;
     }
-    // Fallback metric grid centered at (0,0) +/- 5m
-    const viewMeters = 10.0;
-    const scale = Math.min(cw, ch) / viewMeters;
+    list.innerHTML = waypoints.map((w, i) => {
+      let seg = '';
+      if (i > 0) {
+        const d = Math.hypot(w.x - waypoints[i - 1].x, w.y - waypoints[i - 1].y);
+        seg = ` <span style="color:#94a3b8;">(+${d.toFixed(2)}m)</span>`;
+      }
+      return `
+        <div class="wp-item ${currentMode === 'patrol' && i === patrolIdx ? 'curr' : ''}">
+          <span><b>P${i + 1}</b> ${seg}</span>
+          <span style="display:flex;align-items:center;gap:6px;">
+            <span>(${w.x.toFixed(2)}, ${w.y.toFixed(2)})m</span>
+            <button class="wp-del" title="Xóa P${i + 1}" onclick="removeWaypoint(${i})">×</button>
+          </span>
+        </div>`;
+    }).join('');
+  }
+
+  function resizeMapCanvas() {
+    const canvas = document.getElementById('mapCanvas');
+    const cssW = Math.max(200, Math.round(canvas.clientWidth || 700));
+    const cssH = Math.max(240, Math.round(canvas.clientHeight || 430));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
+    return { canvas, cw: cssW, ch: cssH, dpr };
+  }
+
+  function fitMapView() {
+    const { cw, ch } = resizeMapCanvas();
+    if (mapState.map_width > 0 && mapState.map_height > 0) {
+      const b = mapState.content_bounds;
+      const minX = b ? b[0] : mapState.origin_x;
+      const minY = b ? b[1] : mapState.origin_y;
+      const maxX = b ? b[2] : (mapState.origin_x + mapState.map_width * mapState.map_res);
+      const maxY = b ? b[3] : (mapState.origin_y + mapState.map_height * mapState.map_res);
+      const spanX = Math.max(2.0, maxX - minX);
+      const spanY = Math.max(2.0, maxY - minY);
+      mapView.cx = (minX + maxX) / 2;
+      mapView.cy = (minY + maxY) / 2;
+      mapView.pxPerMeter = Math.max(12, Math.min(260, Math.min((cw - 48) / spanX, (ch - 48) / spanY)));
+    } else {
+      mapView.cx = robotPose.x;
+      mapView.cy = robotPose.y;
+      mapView.pxPerMeter = Math.max(28, Math.min(cw, ch) / 8.0);
+    }
+    mapView.initialized = true;
+    drawMap2D();
+  }
+
+  function centerOnRobot() {
+    mapView.cx = robotPose.x;
+    mapView.cy = robotPose.y;
+    mapView.initialized = true;
+    drawMap2D();
+  }
+
+  function zoomMap(factor, anchorCssX, anchorCssY) {
+    const { cw, ch } = resizeMapCanvas();
+    const ax = anchorCssX !== undefined ? anchorCssX : cw / 2;
+    const ay = anchorCssY !== undefined ? anchorCssY : ch / 2;
+    const oldScale = mapView.pxPerMeter;
+    const wx = mapView.cx + (ax - cw / 2) / oldScale;
+    const wy = mapView.cy - (ay - ch / 2) / oldScale;
+    const newScale = Math.max(10, Math.min(320, oldScale * factor));
+    mapView.pxPerMeter = newScale;
+    mapView.cx = wx - (ax - cw / 2) / newScale;
+    mapView.cy = wy + (ay - ch / 2) / newScale;
+    mapView.initialized = true;
+    drawMap2D();
+  }
+
+  function getMapTransform(cw, ch) {
+    if (!mapView.initialized) {
+      mapView.cx = robotPose.x;
+      mapView.cy = robotPose.y;
+      mapView.pxPerMeter = Math.max(28, Math.min(cw, ch) / 8.0);
+      mapView.initialized = true;
+    }
+    const scale = mapView.pxPerMeter;
     return {
-      hasImg: false, scale, offX: cw / 2, offY: ch / 2,
-      worldToCanvas: (wx, wy) => [cw / 2 + wx * scale, ch / 2 - wy * scale],
-      canvasToWorld: (cx, cy) => [(cx - cw / 2) / scale, (ch / 2 - cy) / scale],
+      hasImg: mapState.map_width > 0 && mapState.map_height > 0,
+      scale,
+      worldToCanvas: (wx, wy) => [
+        cw / 2 + (wx - mapView.cx) * scale,
+        ch / 2 - (wy - mapView.cy) * scale,
+      ],
+      canvasToWorld: (cx, cy) => [
+        mapView.cx + (cx - cw / 2) / scale,
+        mapView.cy - (cy - ch / 2) / scale,
+      ],
     };
   }
 
-  document.getElementById('mapCanvas').addEventListener('click', (e) => {
-    const canvas = e.currentTarget;
-    const rect = canvas.getBoundingClientRect();
-    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
-    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
-    const tf = getMapTransform(canvas);
-    const [wx, wy] = tf.canvasToWorld(cx, cy);
-    waypoints.push({ x: +wx.toFixed(2), y: +wy.toFixed(2) });
-    syncWaypoints();
-  });
+  (function bindMapEvents() {
+    const canvas = document.getElementById('mapCanvas');
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      canvas.setPointerCapture(e.pointerId);
+      const rect = canvas.getBoundingClientRect();
+      mapDrag = {
+        down: true,
+        moved: false,
+        startX: e.clientX - rect.left,
+        startY: e.clientY - rect.top,
+        startCx: mapView.cx,
+        startCy: mapView.cy,
+        pointerId: e.pointerId,
+      };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const tf = getMapTransform(rect.width, rect.height);
+      if (mapDrag.down && mapDrag.pointerId === e.pointerId) {
+        const dx = px - mapDrag.startX;
+        const dy = py - mapDrag.startY;
+        if (Math.hypot(dx, dy) > 6) {
+          mapDrag.moved = true;
+        }
+        if (mapDrag.moved) {
+          mapView.cx = mapDrag.startCx - dx / mapView.pxPerMeter;
+          mapView.cy = mapDrag.startCy + dy / mapView.pxPerMeter;
+          drawMap2D();
+        }
+      }
+      const [wx, wy] = tf.canvasToWorld(px, py);
+      mapView.hoverWorld = [wx, wy];
+      const dRob = Math.hypot(wx - robotPose.x, wy - robotPose.y);
+      document.getElementById('cursorCoord').textContent =
+        `Con trỏ: (${wx.toFixed(2)}, ${wy.toFixed(2)})m · cách xe ${dRob.toFixed(2)}m`;
+    });
+    const endPointer = (e) => {
+      if (!mapDrag.down || mapDrag.pointerId !== e.pointerId) return;
+      const wasClick = !mapDrag.moved;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      mapDrag.down = false;
+      mapDrag.pointerId = null;
+      if (wasClick) {
+        const tf = getMapTransform(rect.width, rect.height);
+        const [wx, wy] = tf.canvasToWorld(px, py);
+        waypoints.push({ x: +wx.toFixed(2), y: +wy.toFixed(2) });
+        syncWaypoints();
+      }
+    };
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', () => { mapDrag.down = false; mapDrag.pointerId = null; });
+    canvas.addEventListener('pointerleave', () => { mapView.hoverWorld = null; drawMap2D(); });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+      zoomMap(factor, e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+    window.addEventListener('resize', () => drawMap2D());
+  })();
+
+  function chooseScaleBarMeters(pxPerMeter) {
+    const candidates = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+    for (const m of candidates) {
+      const px = m * pxPerMeter;
+      if (px >= 55 && px <= 165) return m;
+    }
+    return pxPerMeter > 200 ? 0.25 : 10.0;
+  }
 
   function drawMap2D() {
-    const canvas = document.getElementById('mapCanvas');
+    const { canvas, cw, ch, dpr } = resizeMapCanvas();
     const ctx = canvas.getContext('2d');
-    const cw = canvas.width, ch = canvas.height;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
 
-    const tf = getMapTransform(canvas);
+    const tf = getMapTransform(cw, ch);
+    const scale = tf.scale;
+
+    // 1. OccupancyGrid image (exact world coordinates)
     if (tf.hasImg && mapImage.complete && mapImage.naturalWidth > 0) {
+      const mw = mapState.map_width * mapState.map_res;
+      const mh = mapState.map_height * mapState.map_res;
+      const [x0, yTop] = tf.worldToCanvas(mapState.origin_x, mapState.origin_y + mh);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(mapImage, tf.offX, tf.offY, tf.drawW, tf.drawH);
-    } else {
-      ctx.strokeStyle = '#142033';
+      ctx.drawImage(mapImage, x0, yTop, mw * scale, mh * scale);
+      ctx.strokeStyle = 'rgba(56,189,248,0.45)';
       ctx.lineWidth = 1;
-      for (let m = -8; m <= 8; m++) {
-        const [gx, _] = tf.worldToCanvas(m, 0);
-        const [__, gy] = tf.worldToCanvas(0, m);
-        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, ch); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke();
-      }
-      const [ox, oy] = tf.worldToCanvas(0, 0);
-      ctx.strokeStyle = '#334155';
-      ctx.beginPath(); ctx.moveTo(ox - 12, oy); ctx.lineTo(ox + 12, oy); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(ox, oy - 12); ctx.lineTo(ox, oy + 12); ctx.stroke();
+      ctx.strokeRect(x0, yTop, mw * scale, mh * scale);
     }
 
-    // Patrol polyline & waypoints
+    // 2. Metric grid (always visible so scale is unambiguous!)
+    const [wMinX, wMaxY] = tf.canvasToWorld(0, 0);
+    const [wMaxX, wMinY] = tf.canvasToWorld(cw, ch);
+    const stepMajor = scale < 22 ? 2.0 : 1.0;
+    const drawHalfGrid = scale >= 80;
+    if (drawHalfGrid) {
+      ctx.strokeStyle = tf.hasImg ? 'rgba(148,163,184,0.12)' : 'rgba(56,189,248,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let gx = Math.floor(wMinX * 2) / 2; gx <= wMaxX; gx += 0.5) {
+        if (Math.abs(gx - Math.round(gx)) < 0.01) continue;
+        const [sx] = tf.worldToCanvas(gx, 0);
+        ctx.moveTo(sx, 0); ctx.lineTo(sx, ch);
+      }
+      for (let gy = Math.floor(wMinY * 2) / 2; gy <= wMaxY; gy += 0.5) {
+        if (Math.abs(gy - Math.round(gy)) < 0.01) continue;
+        const [, sy] = tf.worldToCanvas(0, gy);
+        ctx.moveTo(0, sy); ctx.lineTo(cw, sy);
+      }
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = tf.hasImg ? 'rgba(148,163,184,0.22)' : '#16243a';
+    ctx.lineWidth = 1;
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.fillStyle = 'rgba(148,163,184,0.75)';
+    ctx.beginPath();
+    for (let gx = Math.ceil(wMinX / stepMajor) * stepMajor; gx <= wMaxX; gx += stepMajor) {
+      const [sx] = tf.worldToCanvas(gx, 0);
+      ctx.moveTo(sx, 0); ctx.lineTo(sx, ch);
+    }
+    for (let gy = Math.ceil(wMinY / stepMajor) * stepMajor; gy <= wMaxY; gy += stepMajor) {
+      const [, sy] = tf.worldToCanvas(0, gy);
+      ctx.moveTo(0, sy); ctx.lineTo(cw, sy);
+    }
+    ctx.stroke();
+
+    for (let gx = Math.ceil(wMinX / stepMajor) * stepMajor; gx <= wMaxX; gx += stepMajor) {
+      const [sx] = tf.worldToCanvas(gx, 0);
+      if (sx > 24 && sx < cw - 20) ctx.fillText(`${gx.toFixed(0)}m`, sx + 3, 12);
+    }
+    for (let gy = Math.ceil(wMinY / stepMajor) * stepMajor; gy <= wMaxY; gy += stepMajor) {
+      const [, sy] = tf.worldToCanvas(0, gy);
+      if (sy > 20 && sy < ch - 30) ctx.fillText(`${gy.toFixed(0)}m`, 4, sy - 3);
+    }
+
+    // Origin crosshair (0, 0)
+    const [ox, oy] = tf.worldToCanvas(0, 0);
+    ctx.strokeStyle = 'rgba(248,250,252,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ox - 10, oy); ctx.lineTo(ox + 10, oy);
+    ctx.moveTo(ox, oy - 10); ctx.lineTo(ox, oy + 10);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(248,250,252,0.65)';
+    ctx.fillText('(0,0)', ox + 6, oy + 12);
+
+    // 3. Live LiDAR points overlaid on the 2D map (transformed by robotPose)
+    if (latestScanPts && latestScanPts.length > 0) {
+      const c = Math.cos(robotPose.yaw), s = Math.sin(robotPose.yaw);
+      for (let i = 0; i < latestScanPts.length; i++) {
+        const lx = latestScanPts[i][0], ly = latestScanPts[i][1];
+        const wx = robotPose.x + lx * c - ly * s;
+        const wy = robotPose.y + lx * s + ly * c;
+        const [sx, sy] = tf.worldToCanvas(wx, wy);
+        const dist = Math.hypot(lx, ly);
+        ctx.fillStyle = dist < 0.46 ? 'rgba(239,68,68,0.85)' : (dist < 0.85 ? 'rgba(250,204,21,0.8)' : 'rgba(56,189,248,0.7)');
+        ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
+      }
+    }
+
+    // 4. Patrol polyline, segment lengths & waypoints
     if (waypoints.length > 0) {
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = 2;
@@ -761,34 +1072,78 @@
         const [px, py] = tf.worldToCanvas(w.x, w.y);
         if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       });
-      if (document.getElementById('loopChk').checked && waypoints.length > 2) {
+      const isLoop = document.getElementById('loopChk').checked && waypoints.length > 2;
+      if (isLoop) {
         const [px0, py0] = tf.worldToCanvas(waypoints[0].x, waypoints[0].y);
         ctx.lineTo(px0, py0);
       }
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // Segment distance labels
+      ctx.font = 'bold 10px ui-monospace, monospace';
+      const segCount = isLoop ? waypoints.length : waypoints.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = waypoints[i], b = waypoints[(i + 1) % waypoints.length];
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        const [ax, ay] = tf.worldToCanvas(a.x, a.y);
+        const [bx, by] = tf.worldToCanvas(b.x, b.y);
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        ctx.fillStyle = 'rgba(10,16,29,0.8)';
+        ctx.fillRect(mx - 20, my - 8, 40, 14);
+        ctx.fillStyle = '#fde047';
+        ctx.fillText(`${d.toFixed(2)}m`, mx - 17, my + 2);
+      }
+
       waypoints.forEach((w, i) => {
         const [px, py] = tf.worldToCanvas(w.x, w.y);
         const isCurr = currentMode === 'patrol' && i === patrolIdx;
         ctx.fillStyle = isCurr ? '#22c55e' : '#facc15';
-        ctx.beginPath(); ctx.arc(px, py, isCurr ? 8 : 6, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif';
-        ctx.fillText(`P${i + 1}`, px + 9, py - 6);
+        ctx.beginPath(); ctx.arc(px, py, isCurr ? 9 : 7, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#0f172a'; ctx.font = 'bold 10px sans-serif';
+        ctx.fillText(`${i + 1}`, px - (i >= 9 ? 6 : 3), py + 3.5);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(`P${i + 1}`, px + 10, py - 6);
       });
     }
 
-    // Robot pose marker
+    // 5. Robot pose marker (arrow + 0.30m safety circle)
     const [rx, ry] = tf.worldToCanvas(robotPose.x, robotPose.y);
+    ctx.strokeStyle = 'rgba(34,197,94,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(rx, ry, Math.max(8, 0.30 * scale), 0, Math.PI * 2); ctx.stroke();
     ctx.save();
     ctx.translate(rx, ry);
     ctx.rotate(-robotPose.yaw);
     ctx.fillStyle = '#22c55e';
     ctx.beginPath();
-    ctx.moveTo(11, 0); ctx.lineTo(-8, -7); ctx.lineTo(-5, 0); ctx.lineTo(-8, 7);
+    ctx.moveTo(12, 0); ctx.lineTo(-8, -7); ctx.lineTo(-5, 0); ctx.lineTo(-8, 7);
     ctx.closePath(); ctx.fill();
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.restore();
+
+    // 6. Adaptive scale bar (bottom-left)
+    const barMeters = chooseScaleBarMeters(scale);
+    const barPx = barMeters * scale;
+    const bx = 14, by = ch - 18;
+    ctx.fillStyle = 'rgba(7,11,20,0.82)';
+    ctx.fillRect(bx - 6, by - 20, Math.max(barPx + 14, 96), 28);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 6); ctx.lineTo(bx, by);
+    ctx.lineTo(bx + barPx, by);
+    ctx.lineTo(bx + barPx, by - 6);
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 11px ui-monospace, monospace';
+    ctx.fillText(`${barMeters % 1 === 0 ? barMeters.toFixed(0) : barMeters.toFixed(2)} m`, bx + 4, by - 6);
+
+    // Update live scale label
+    document.getElementById('msScale').textContent = mapState.map_width > 0
+      ? `${(mapState.map_res * 100).toFixed(1)} cm/ô (${Math.round(scale)} px/m)`
+      : `Lưới ${stepMajor.toFixed(0)} m/ô (${Math.round(scale)} px/m)`;
   }
 
   // Heatmap init
@@ -836,6 +1191,11 @@
     }
   }
   function fmtDist(v) { return (v === null || v === undefined || v > 50) ? '--' : `${v.toFixed(2)}m`; }
+  function distSpan(v) {
+    if (v === null || v === undefined || v > 50) return '--';
+    const cls = v < 0.46 ? 'dist-danger' : (v < 0.85 ? 'dist-warn' : 'dist-ok');
+    return `<span class="${cls}">${v.toFixed(2)}m</span>`;
+  }
 
   async function pollState() {
     try {
@@ -849,9 +1209,13 @@
       else if (d.esp32_link === 'wifi') { elLink.textContent = 'ESP32: Wi-Fi IP'; elLink.className = 'pill warn'; }
       else { elLink.textContent = 'ESP32: Mất kết nối'; elLink.className = 'pill bad'; }
 
-      if (d.mode && d.mode !== currentMode) { currentMode = d.mode; renderModeUI(); }
+      latestAvoidMsg = d.avoid_msg || '';
+      latestPatrolMsg = d.patrol_msg || '';
+      if (d.mode && d.mode !== currentMode) { currentMode = d.mode; }
+      renderModeUI();
 
       robotPose = { x: d.map_x ?? d.x, y: d.map_y ?? d.y, yaw: d.map_yaw ?? d.yaw };
+      poseFrame = d.pose_frame || 'odom';
       document.getElementById('ox').textContent = robotPose.x.toFixed(2);
       document.getElementById('oy').textContent = robotPose.y.toFixed(2);
       document.getElementById('oyaw').textContent = (robotPose.yaw * 180 / Math.PI).toFixed(1);
@@ -880,18 +1244,22 @@
       // LiDAR
       lidarOn = !!d.lidar_on;
       renderLidarBtn(d.lidar_status || (lidarOn ? 'running' : 'stopped'));
-      drawLidar(d.scan_pts || []);
+      latestScanPts = d.scan_pts || [];
+      drawLidar(latestScanPts);
       document.getElementById('lidarHzTag').textContent = `${(d.scan_hz || 0).toFixed(1)} Hz`;
       document.getElementById('scanCount').textContent = `${d.scan_total || 0} pts`;
-      document.getElementById('scanNearest').textContent = d.scan_nearest ? `${d.scan_nearest.toFixed(2)}m @ ${d.scan_nearest_deg}°` : '--';
+      document.getElementById('scanNearest').innerHTML = d.scan_nearest
+        ? `${distSpan(d.scan_nearest)} @ ${d.scan_nearest_deg}°` : '--';
       if (d.scan_sectors) {
-        document.getElementById('scanFB').textContent = `${fmtDist(d.scan_sectors.front)} / ${fmtDist(d.scan_sectors.rear)}`;
-        document.getElementById('scanLR').textContent = `${fmtDist(d.scan_sectors.left)} / ${fmtDist(d.scan_sectors.right)}`;
+        document.getElementById('scanFB').innerHTML = `${distSpan(d.scan_sectors.front)} / ${distSpan(d.scan_sectors.rear)}`;
+        document.getElementById('scanLR').innerHTML = `${distSpan(d.scan_sectors.left)} / ${distSpan(d.scan_sectors.right)}`;
       }
       if (d.lidar_status === 'error' && d.lidar_msg) {
         document.getElementById('scanInfo').textContent = `⚠️ Lỗi LiDAR: ${d.lidar_msg}`;
+      } else if (currentMode === 'auto_avoid' && d.avoid_msg) {
+        document.getElementById('scanInfo').textContent = `🤖 ${d.avoid_msg}`;
       } else if (d.lidar_status === 'running') {
-        document.getElementById('scanInfo').textContent = 'Đang quét 360° trực tiếp (ROS 2 /scan)';
+        document.getElementById('scanInfo').textContent = 'Đỏ (<0.46m: dừng/lùi) · Vàng (<0.85m: né) · Xanh (thoáng)';
       } else if (d.lidar_status === 'starting') {
         document.getElementById('scanInfo').textContent = 'Đang khởi động LiDAR...';
       }
@@ -945,20 +1313,53 @@
         if (maps.includes(curSel)) sel.value = curSel;
       }
 
+      const hadMapBefore = mapState.map_width > 0;
       mapState = d;
       if (d.map_version > 0 && d.map_version !== mapImgVersion) {
         mapImgVersion = d.map_version;
         mapImage.src = `/api/map.png?v=${d.map_version}`;
+        if (!hadMapBefore && d.map_width > 0) {
+          mapImage.onload = () => fitMapView();
+        }
       }
-      document.getElementById('mapMetaInfo').textContent = d.map_width > 0
-        ? `Nguồn: ${d.map_source} (${d.map_width}×${d.map_height}, ${(d.map_res*100).toFixed(0)}cm/ô)`
-        : 'Nguồn: Lưới tọa độ trực tiếp (bật SLAM để quét tường)';
+
+      const frameLbl = poseFrame === 'map' ? 'SLAM (map)' : 'Odom (tạm)';
+      document.getElementById('msSource').textContent = d.map_width > 0
+        ? `${d.map_source} · ${frameLbl}`
+        : `Lưới tọa độ · ${frameLbl}`;
+      if (d.map_width > 0) {
+        const wM = (d.map_width_m ?? (d.map_width * d.map_res)).toFixed(2);
+        const hM = (d.map_height_m ?? (d.map_height * d.map_res)).toFixed(2);
+        const totA = (d.map_area_m2 ?? (parseFloat(wM) * parseFloat(hM))).toFixed(1);
+        document.getElementById('msSize').textContent = `${wM} × ${hM} m (${totA} m²)`;
+        const expA = d.explored_area_m2 !== undefined ? d.explored_area_m2.toFixed(1) : '--';
+        const freeA = d.free_area_m2 !== undefined ? d.free_area_m2.toFixed(1) : '--';
+        document.getElementById('msArea').textContent = `${expA} / ${freeA} m²`;
+      } else {
+        document.getElementById('msSize').textContent = 'Chưa có (bật SLAM)';
+        document.getElementById('msArea').textContent = '-- / -- m²';
+      }
+      if (d.slam_error) {
+        setMapWarn('⚠️ Lỗi SLAM: ' + d.slam_error);
+      }
 
       if (d.patrol_idx !== undefined) patrolIdx = d.patrol_idx;
-      document.getElementById('patrolTag').textContent =
-        d.patrol_active ? (d.patrol_status === 'avoiding' ? 'ĐANG NÉ VẬT CẢN' : `ĐI TỚI P${patrolIdx + 1}`) : 'CHỜ LỘ TRÌNH';
-      if (d.waypoints && d.waypoints.length !== waypoints.length && !document.activeElement?.closest('#mapCanvas')) {
-        waypoints = d.waypoints;
+      const pTag = document.getElementById('patrolTag');
+      if (d.patrol_active) {
+        if (d.patrol_status === 'avoiding') pTag.textContent = 'ĐANG NÉ VẬT CẢN';
+        else if (d.patrol_status === 'turning') pTag.textContent = `XOAY TỚI P${patrolIdx + 1}`;
+        else pTag.textContent = `ĐI TỚI P${patrolIdx + 1}`;
+      } else if (d.patrol_status === 'completed') {
+        pTag.textContent = 'HOÀN THÀNH';
+      } else {
+        pTag.textContent = 'CHỜ LỘ TRÌNH';
+      }
+
+      // Fix race condition: never overwrite local waypoints while user edits or POST is in flight!
+      const srvVer = d.waypoints_version || 0;
+      if (!wpLocalDirty && !wpSyncInFlight && srvVer > lastServerWpVer && Array.isArray(d.waypoints)) {
+        lastServerWpVer = srvVer;
+        waypoints = d.waypoints.map(p => ({ x: +p.x, y: +p.y }));
       }
       renderWaypointList();
       drawMap2D();

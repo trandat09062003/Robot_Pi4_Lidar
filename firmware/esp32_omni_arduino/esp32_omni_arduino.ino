@@ -140,6 +140,12 @@ float measVelL = 0.0f, measVelR = 0.0f;
 float cmdVelL  = 0.0f, cmdVelR  = 0.0f;
 float targetRosVx = 0.0f, targetRosWz = 0.0f;
 
+// Trạng thái xung kích thắng ma sát tĩnh (kickstart) khi bắt đầu chạy hoặc đảo chiều quay
+unsigned long kickUntilMsL = 0, kickUntilMsR = 0;
+int kickSignL = 0, kickSignR = 0;
+bool prevTurningInPlace = false;
+float turnStallMsL = 0.0f, turnStallMsR = 0.0f;
+
 // Bảo vệ mất xung / ngược pha Encoder để không gây xoay tròn
 float stuckMsL = 0.0f, stuckMsR = 0.0f;
 float revMsL   = 0.0f, revMsR   = 0.0f;
@@ -230,11 +236,12 @@ inline void writePWM(int pin, int channel, int duty) {
 
 // Mô hình nghịch động cơ tuyến tính hóa: bù ma sát tĩnh tăng dần liên tục từ 0..VEL_FF_RAMP_SPEED
 // để tránh nhảy vọt PWM khi chạy chậm và giữ tuyến tính cho vòng PID.
-float wheelVelocityToFF(float v, float trimScale) {
+float wheelVelocityToFF(float v, float trimScale, bool isTurningInPlace) {
     float magV = fabsf(v);
     if (magV < CTRL_STOP_DEADBAND) return 0.0f;
     float sign = (v > 0.0f) ? 1.0f : -1.0f;
-    float minP = (float)constrain(minPwmDrive, 0, 200);
+    int baseMin = isTurningInPlace ? max(minPwmDrive, MIN_PWM_TURN_DEF) : minPwmDrive;
+    float minP = (float)constrain(baseMin, 0, 210);
     float ramp = constrain(magV / VEL_FF_RAMP_SPEED, 0.0f, 1.0f);
     float ff   = (minP * ramp) + (magV / MAX_LINEAR_VEL) * ((float)PWM_MAX - minP);
     return sign * constrain(ff * trimScale, 0.0f, (float)PWM_MAX);
@@ -286,6 +293,10 @@ void stopAllMotors() {
     lineLostSinceMs = 0;
     stuckMsL = stuckMsR = 0.0f;
     revMsL   = revMsR   = 0.0f;
+    kickUntilMsL = kickUntilMsR = 0;
+    kickSignL = kickSignR = 0;
+    prevTurningInPlace = false;
+    turnStallMsL = turnStallMsR = 0.0f;
     pidVelL.reset();
     pidVelR.reset();
     pidYaw.reset();
@@ -448,45 +459,97 @@ void updateEncoderHealth(float slewCmdV, float measV, float& stuckMs, float& rev
 }
 
 int computeSingleWheelPWM(float targetV, float& slewCmdV, float measV,
-                          PIDController& pid, float trimScale, bool forceOpenLoop, float dt) {
+                          PIDController& pid, float trimScale, bool forceOpenLoop,
+                          bool isTurningInPlace, bool enterTurnInPlace,
+                          unsigned long& kickUntilMs, int& kickSign, float& turnStallMs, float dt) {
     float clampedTarget = constrain(targetV, -MAX_LINEAR_VEL, MAX_LINEAR_VEL);
+    unsigned long nowMs = millis();
 
     // Giảm tốc êm về 0 thay vì giật ngắt PWM đột ngột (dừng khẩn cấp sẽ gọi stopAllMotors trực tiếp)
     if (fabsf(clampedTarget) < CTRL_STOP_DEADBAND) {
         slewCmdV = slewTowardAsym(slewCmdV, 0.0f, MAX_WHEEL_ACCEL, MAX_WHEEL_DECEL, dt);
+        kickUntilMs = 0;
+        kickSign = 0;
+        turnStallMs = 0.0f;
         if (fabsf(slewCmdV) < CTRL_STOP_DEADBAND) {
             slewCmdV = 0.0f;
             pid.reset();
             return 0;
         }
     } else {
-        // Khi đảo chiều qua 0 -> reset PID tích phân chiều cũ để tránh vọt lố
-        if ((slewCmdV > CTRL_STOP_DEADBAND && clampedTarget < -CTRL_STOP_DEADBAND) ||
-            (slewCmdV < -CTRL_STOP_DEADBAND && clampedTarget > CTRL_STOP_DEADBAND)) {
+        int tgtSign = (clampedTarget > 0.0f) ? 1 : -1;
+        bool startingFromRest = (fabsf(slewCmdV) < 0.03f && fabsf(measV) < 0.04f);
+        bool reversing = (slewCmdV > CTRL_STOP_DEADBAND && clampedTarget < -CTRL_STOP_DEADBAND) ||
+                         (slewCmdV < -CTRL_STOP_DEADBAND && clampedTarget > CTRL_STOP_DEADBAND);
+        if (startingFromRest || reversing || enterTurnInPlace) {
             pid.reset();
+            kickSign = tgtSign;
+            kickUntilMs = nowMs + KICK_DURATION_MS;
+            if (reversing) {
+                // Nhảy qua 0 ngay khi đảo chiều để xung kích phát đủ lực tức thì (không bị kẹp về 0 PWM)
+                slewCmdV = 0.0f;
+            }
+            if (enterTurnInPlace) {
+                turnStallMs = 0.0f;
+            }
         }
         slewCmdV = slewTowardAsym(slewCmdV, clampedTarget, MAX_WHEEL_ACCEL, MAX_WHEEL_DECEL, dt);
     }
 
-    float ff = wheelVelocityToFF(slewCmdV, trimScale);
+    float ff = wheelVelocityToFF(slewCmdV, trimScale, isTurningInPlace);
+    float u = ff;
+    bool kickActive = (kickSign != 0) && ((long)(kickUntilMs - nowMs) > 0);
+
+    // Tự động tăng lực khi quay tại chỗ mà bánh vẫn kẹt/đứng im (thắng ma sát bánh tự lựa)
+    if (isTurningInPlace && fabsf(clampedTarget) >= CTRL_STOP_DEADBAND && fabsf(measV) < 0.015f) {
+        turnStallMs = fminf(turnStallMs + dt * 1000.0f, 1000.0f);
+    } else {
+        turnStallMs = 0.0f;
+    }
+
     if (!useVelPid || forceOpenLoop) {
         // Đối xứng cả 2 bánh: nếu 1 encoder lỗi/ngược -> chạy thuần feed-forward cho CẢ 2 bánh!
         pid.reset();
-        return (int)roundf(constrain(ff, -(float)PWM_MAX, (float)PWM_MAX));
+    } else {
+        // Đóng băng tích phân trong lúc xung kích để tránh windup/vọt lố
+        float pidOut = pid.compute(slewCmdV, measV, dt, kickActive);
+        u = ff + pidOut;
     }
 
-    float pidOut = pid.compute(slewCmdV, measV, dt, false);
-    float u = ff + pidOut;
+    // Áp xung kích khởi động thắng ma sát tĩnh (đặc biệt mạnh tối đa khi quay tại chỗ)
+    if (kickActive && fabsf(clampedTarget) >= CTRL_STOP_DEADBAND) {
+        float kickMin = (float)(isTurningInPlace ? KICK_PWM_TURN : KICK_PWM_DRIVE) * trimScale;
+        kickMin = constrain(kickMin, 0.0f, (float)PWM_MAX);
+        if (fabsf(u) < kickMin || (u * (float)kickSign < 0.0f)) {
+            u = (float)kickSign * kickMin;
+        }
+    } else if (!kickActive) {
+        kickSign = 0;
+        // Nếu hết xung kích mà quay tại chỗ vẫn bị kẹt > 120ms -> đẩy bù lực dần lên 255 PWM
+        if (isTurningInPlace && turnStallMs > 120.0f && fabsf(clampedTarget) >= CTRL_STOP_DEADBAND) {
+            int tgtSign = (clampedTarget > 0.0f) ? 1 : -1;
+            float boost = fminf((turnStallMs - 120.0f) * 0.25f, (float)PWM_MAX);
+            float minTurn = constrain((float)MIN_PWM_TURN_DEF + boost, 0.0f, (float)PWM_MAX);
+            if (fabsf(u) < minTurn) {
+                u = (float)tgtSign * minTurn;
+            }
+        }
+    }
 
-    // Không cho PID đảo ngược chiều quay so với lệnh đang chạy
-    if (slewCmdV > CTRL_STOP_DEADBAND && u < 0.0f)  u = 0.0f;
-    if (slewCmdV < -CTRL_STOP_DEADBAND && u > 0.0f) u = 0.0f;
+    // Không cho PID đảo ngược chiều quay so với lệnh đang chạy (trừ khi đang xung kích đảo chiều)
+    if (!kickActive) {
+        if (slewCmdV > CTRL_STOP_DEADBAND && u < 0.0f)  u = 0.0f;
+        if (slewCmdV < -CTRL_STOP_DEADBAND && u > 0.0f) u = 0.0f;
+    }
 
     return (int)roundf(constrain(u, -(float)PWM_MAX, (float)PWM_MAX));
 }
 
 void setRobotTwist(float linearV, float angularW, float dt) {
     WheelLinearSpeeds w = inverseDiffKinematics(linearV, angularW);
+    bool isTurningInPlace = (fabsf(linearV) < 0.05f && fabsf(angularW) > 0.15f);
+    bool enterTurnInPlace = isTurningInPlace && !prevTurningInPlace;
+    prevTurningInPlace = isTurningInPlace;
     // Trim CHỈ bù lực Feed-Forward (cân bằng ma sát/sụt áp 2 motor)
     // Không làm lệch vận tốc đặt khi PID đóng vòng!
     float trimL = constrain(1.0f - (motorTrimPct * 0.005f), 0.70f, 1.30f);
@@ -499,8 +562,8 @@ void setRobotTwist(float linearV, float angularW, float dt) {
     // Nếu MỘT trong hai encoder lỗi/mất xung/ngược chiều -> tắt PID trên CẢ 2 bánh để tránh quay tròn
     bool forceOpenLoop = encWarnL || encWarnR || encMissL || encMissR;
 
-    int pwmL = computeSingleWheelPWM(w.left,  cmdVelL, measVelL, pidVelL, trimL, forceOpenLoop, dt);
-    int pwmR = computeSingleWheelPWM(w.right, cmdVelR, measVelR, pidVelR, trimR, forceOpenLoop, dt);
+    int pwmL = computeSingleWheelPWM(w.left,  cmdVelL, measVelL, pidVelL, trimL, forceOpenLoop, isTurningInPlace, enterTurnInPlace, kickUntilMsL, kickSignL, turnStallMsL, dt);
+    int pwmR = computeSingleWheelPWM(w.right, cmdVelR, measVelR, pidVelR, trimR, forceOpenLoop, isTurningInPlace, enterTurnInPlace, kickUntilMsR, kickSignR, turnStallMsR, dt);
     setMotorPWM(pwmL, pwmR);
 }
 
@@ -529,7 +592,7 @@ void runManualMode(float dt) {
 
     float scale = (float)manualPct / 100.0f;
     float vRef  = MAX_LINEAR_VEL * scale;
-    float wRef  = MAX_ANGULAR_VEL * scale * 0.75f;
+    float wRef  = MAX_ANGULAR_VEL * scale;
 
     if (manualDir == 'F') {
         setRobotTwist(vRef, computeStraightAssistW(dt), dt);
