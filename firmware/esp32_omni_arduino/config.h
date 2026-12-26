@@ -2,101 +2,110 @@
 #include <Arduino.h>
 
 // ============================================================================
-// CẤU HÌNH PHẦN CỨNG ROBOT OMNI 4 BÁNH - ESP32 DEVKIT V1 (30 PIN)
+// CẤU HÌNH PHẦN CỨNG ROBOT 2 BÁNH CHỦ ĐỘNG + 2 BÁNH TỰ LỰA (THEO xe.txt)
+// Tương thích hoàn toàn với Raspberry Pi 4 + ROS 2 Humble (USB Serial & Wi-Fi UDP)
 // ============================================================================
 
-// --- Giao tiếp Serial (USB) với Raspberry Pi 4 ---
+// --- Giao tiếp Serial (USB) & UART2 với Raspberry Pi 4 ---
 #define SERIAL_BAUDRATE     115200
-#define CMD_TIMEOUT_MS      500     // Dừng động cơ nếu mất tín hiệu từ Pi/Web > 500ms
+#define UART2_RX_PIN        16
+#define UART2_TX_PIN        17
+#define CMD_TIMEOUT_MS      500     // Dừng động cơ nếu mất tín hiệu từ Pi > 500ms
+#define WEB_MANUAL_MS       1200    // Watchdog an toàn khi giữ nút trên Web ESP32
 #define CTRL_LOOP_MS        20      // Chu kỳ PID điều khiển động cơ: 50 Hz (20ms)
 #define TELEMETRY_MS        50      // Chu kỳ gửi Telemetry lên Pi: 20 Hz (50ms)
-#define THERMAL_SEND_MS     200     // Chu kỳ gửi ma trận nhiệt 8x8: 5 Hz (200ms)
+#define THERMAL_SEND_MS     200     // Chu kỳ gửi ma trận nhiệt 8x8 (nếu gắn AMG8833): 5 Hz
 
-// --- Giao tiếp Không dây Wi-Fi / IP & WebServer trên ESP32 ---
-// Hỗ trợ tự động chọn 1 trong 2 mạng Wi-Fi có sóng (ưu tiên mạng khả dụng)
+// --- Giao tiếp Wi-Fi / IP & WebServer trên ESP32 ---
 #define WIFI_ENABLED        true
 #define WIFI_SSID           "VIETSET_TECH"
 #define WIFI_PASS           "vs68686868"
 #define WIFI_SSID_2         "Nha Tro 5"
 #define WIFI_PASS_2         "1234567890"
-#define WIFI_USE_STATIC_IP  false   // false: ESP32 tự lấy IP từ router + phát tên robotlidar.local
+#define AP_FALLBACK_ENABLED true
+#define AP_SSID             "Robot_ESP32_Test"
+#define AP_PASS             "12345678"
+#define WIFI_USE_STATIC_IP  false
 #define ESP32_STATIC_IP     192, 168, 1, 88
 #define ESP32_GATEWAY       192, 168, 1, 1
 #define ESP32_SUBNET        255, 255, 255, 0
-#define ESP32_MDNS_NAME     "robotlidar"  // Truy cập trực tiếp bằng http://robotlidar.local
+#define ESP32_MDNS_NAME     "robotlidar"  // Truy cập trực tiếp http://robotlidar.local
 #define ESP32_UDP_PORT      8888          // Cổng UDP trao đổi CMD/TEL/THM với Pi 4
-#define ESP32_HTTP_PORT     80            // Cổng WebServer điều khiển trực tiếp qua IP ESP32
+#define ESP32_HTTP_PORT     80            // Cổng WebServer điều khiển & tinh chỉnh trên ESP32
 
-// --- Thông số cơ khí Robot Omni 4 bánh (đơn vị: mét) ---
-// Khung nhôm 2020 kích thước 60x60x80cm -> điều chỉnh đúng khoảng cách thực tế tâm bánh xe
-#define WHEEL_RADIUS        0.050f  // Bán kính bánh Omni (0.050m cho bánh 100mm; 0.0635m cho bánh 127mm)
-#define ROBOT_LX            0.250f  // Nửa khoảng cách trục trước - sau (m)
-#define ROBOT_LY            0.250f  // Nửa khoảng cách trục trái - phải (m)
+// --- Thông số cơ khí Robot 2 bánh vi sai (đơn vị: mét) ---
+#define WHEEL_DIAMETER      0.065f  // Đường kính bánh chủ động (m) - VD: 65mm (hoặc đo thực tế)
+#define WHEEL_BASE          0.180f  // Khoảng cách tâm 2 bánh chủ động (m) - VD: 180mm
+// Đọc 2 sườn xung (CHANGE) trên kênh A -> gấp đôi xung RISING
+#define TICKS_PER_REV       660.0f  // Số xung encoder trên 1 vòng bánh xe (2x)
+#define METERS_PER_TICK     ((PI * WHEEL_DIAMETER) / TICKS_PER_REV)
 
-// --- Thông số Encoder & Động cơ DC giảm tốc 12V ---
-// Lưu ý: Đo thực tế số xung trên 1 vòng bánh xe (Encoder Channel A)
-// Ví dụ: Encoder 11 PPR * Tỉ số truyền hộp số 30 = 330 xung/vòng
-#define ENCODER_PPR         330.0f
-#define MAX_WHEEL_RAD_S     15.0f   // Tốc độ góc tối đa của bánh xe (rad/s)
+#define MAX_LINEAR_VEL      0.55f   // Vận tốc thẳng tối đa (m/s)
+#define MAX_ANGULAR_VEL     ((2.0f * MAX_LINEAR_VEL) / WHEEL_BASE)
+#define MAX_WHEEL_ACCEL     2.2f    // Giới hạn gia tốc bánh (m/s^2) giúp khởi động êm, không lệch
+#define MIN_PWM_DRIVE_DEF   95      // Ngưỡng PWM tối thiểu thắng ma sát L298N (0..255)
+#define GOAL_TOLERANCE      0.03f   // Sai số dừng tới tọa độ đích (3cm)
 
-// --- Thông số PID vận tốc bánh xe ---
-#define PID_KP              18.0f
-#define PID_KI              25.0f
-#define PID_KD              0.5f
-#define PWM_FREQ            20000   // 20 kHz (êm tai, không rít động cơ)
+// --- Thông số PID mặc định ---
+#define VEL_KP_DEF          140.0f
+#define VEL_KI_DEF          120.0f
+#define VEL_KD_DEF          2.0f
+
+#define YAW_KP_DEF          3.5f
+#define YAW_KI_DEF          0.2f
+#define YAW_KD_DEF          0.25f
+
+#define DIST_KP_DEF         1.4f
+#define DIST_KI_DEF         0.1f
+#define DIST_KD_DEF         0.15f
+
+#define LINE_KP_DEF         1.6f
+#define LINE_KI_DEF         0.05f
+#define LINE_KD_DEF         0.35f
+
+// --- Sơ đồ chân Driver L298N (GIỮ NGUYÊN THEO xe.txt) ---
+// Bánh Trái
+#define ENA_PIN             25      // PWM bánh trái
+#define IN1_PIN             26
+#define IN2_PIN             27
+#define MOTOR_L_DIR_DEF     1       // Đổi thành -1 nếu bánh trái quay ngược chiều (cũng chỉnh được trên Web)
+
+// Bánh Phải
+#define ENB_PIN             14      // PWM bánh phải
+#define IN3_PIN             13
+#define IN4_PIN             2       // Nhường GPIO 4, 5 cho Đèn và Còi
+#define MOTOR_R_DIR_DEF     1       // Đổi thành -1 nếu bánh phải quay ngược chiều (cũng chỉnh được trên Web)
+
+#define PWM_FREQ            20000   // 20 kHz
 #define PWM_RES_BITS        8       // 0..255
 #define PWM_MAX             255
-#define PWM_MIN_DEADZONE    35      // Ngưỡng PWM tối thiểu để thắng ma sát tĩnh
 
-// --- Sơ đồ chân 2x L298N (Chế độ 2-pin PWM: GIỮ JUMPER ENA/ENB TRÊN MODULE L298N) ---
-// Mỗi động cơ dùng 2 chân IN1/IN2 phát PWM trực tiếp -> tiết kiệm 4 chân GPIO cho cảm biến!
-// Nếu động cơ quay ngược chiều mong muốn, đổi giá trị MOTOR_DIR_xx thành -1.
-#define MOTOR_FL_IN1        32
-#define MOTOR_FL_IN2        33
-#define MOTOR_FL_DIR        1
+// --- Sơ đồ chân 2 Encoder vuông pha (A + B) ---
+#define ENC_L_A             32
+#define ENC_L_B             18
+#define ENC_R_A             19
+#define ENC_R_B             23
+#define ENC_L_DIR_DEF       -1      // Chiều đếm mặc định Encoder trái (+1 hoặc -1)
+#define ENC_R_DIR_DEF       1       // Chiều đếm mặc định Encoder phải (+1 hoặc -1)
 
-#define MOTOR_FR_IN1        25
-#define MOTOR_FR_IN2        26
-#define MOTOR_FR_DIR        1
-
-#define MOTOR_RL_IN1        27
-#define MOTOR_RL_IN2        14
-#define MOTOR_RL_DIR        1
-
-#define MOTOR_RR_IN1        13
-#define MOTOR_RR_IN2        23
-#define MOTOR_RR_DIR        1
-
-// --- Sơ đồ chân 4x Encoder (Channel A - dùng các chân Input-Only 34,35,36,39) ---
-// LƯU Ý: GPIO 34, 35, 36(VP), 39(VN) KHÔNG có điện trở kéo lên nội bộ.
-// Nếu encoder là Open-Collector, cần gắn điện trở kéo lên 10k lên nguồn 3.3V!
-#define ENC_FL_PIN          36      // VP
-#define ENC_FR_PIN          39      // VN
-#define ENC_RL_PIN          34
-#define ENC_RR_PIN          35
-
-// --- Giao tiếp I2C (MPU6050 + Camera nhiệt AMG8833) ---
+// --- Giao tiếp I2C (MPU6050 + tùy chọn AMG8833) ---
 #define I2C_SDA_PIN         21
 #define I2C_SCL_PIN         22
-#define MPU6050_ADDR        0x68    // AD0 nối GND -> 0x68
-#define AMG8833_ADDR        0x69    // Mặc định module AMG8833 -> 0x69 (tránh trùng MPU6050)
+#define MPU6050_ADDR        0x68
+#define AMG8833_ADDR        0x69
+#define GYRO_Z_DIR_DEF      1       // Đổi -1 nếu gắn ngược cảm biến MPU6050
 
-// --- Thanh cảm biến dò line hồng ngoại 5 kênh (Digital Active LOW hoặc HIGH) ---
-#define LINE_PIN_1          19
-#define LINE_PIN_2          18
-#define LINE_PIN_3          5
-#define LINE_PIN_4          17
-#define LINE_PIN_5          16
-#define LINE_ACTIVE_LOW     true    // true: gặp vạch đen/trắng tùy mạch trả mức 0
+// --- 5 kênh dò line ADC1 (trái ngoài -> phải ngoài) ---
+#define LINE_PIN_1          36
+#define LINE_PIN_2          39
+#define LINE_PIN_3          34
+#define LINE_PIN_4          35
+#define LINE_PIN_5          33
 
-// --- Module Relay 1 kênh 5V kích đèn còi cảnh báo 12V (LTE-1101J) ---
-#define RELAY_PIN           4
-#define RELAY_ACTIVE_LOW    false   // Đổi true nếu module relay kích mức LOW (IN=0 -> đóng)
+// --- Đèn & Còi cảnh báo ---
+#define LED_PIN             4
+#define BUZZER_PIN          5
 
-// --- Cảnh báo nhiệt tự động (tính bằng độ C) ---
+// --- Cảnh báo nhiệt tự động (nếu gắn AMG8833) ---
 #define AUTO_THERMAL_ALARM  true
-#define THERMAL_ALARM_C     45.0f   // Tự bật còi/đèn nếu AMG8833 phát hiện điểm >= 45°C
-
-// --- LED trạng thái onboard ---
-#define STATUS_LED_PIN      2
-
+#define THERMAL_ALARM_C     45.0f

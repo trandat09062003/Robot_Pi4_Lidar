@@ -258,15 +258,15 @@
       </div>
 
       <div id="drivePad" class="pad">
-        <button class="ctrl" data-c="1,1,0">↖ Tiến-Trái</button>
+        <button class="ctrl" data-c="1,0,0.7">↖ Tiến-Trái</button>
         <button class="ctrl" data-c="1,0,0">↑ Tiến (W)</button>
-        <button class="ctrl" data-c="1,-1,0">↗ Tiến-Phải</button>
-        <button class="ctrl" data-c="0,1,0">← Trượt Trái (A)</button>
+        <button class="ctrl" data-c="1,0,-0.7">↗ Tiến-Phải</button>
+        <button class="ctrl" data-c="0,0,1">← Rẽ Trái (A)</button>
         <button class="ctrl stop" onclick="emergencyStop()">■ DỪNG (Space)</button>
-        <button class="ctrl" data-c="0,-1,0">→ Trượt Phải (D)</button>
-        <button class="ctrl" data-c="-1,1,0">↙ Lùi-Trái</button>
+        <button class="ctrl" data-c="0,0,-1">→ Rẽ Phải (D)</button>
+        <button class="ctrl" data-c="-1,0,-0.7">↙ Lùi-Trái</button>
         <button class="ctrl" data-c="-1,0,0">↓ Lùi (S)</button>
-        <button class="ctrl" data-c="-1,-1,0">↘ Lùi-Phải</button>
+        <button class="ctrl" data-c="-1,0,0.7">↘ Lùi-Phải</button>
         <button class="ctrl" data-c="0,0,1">↺ Xoay Trái (Q)</button>
         <button id="alarmBtn" class="ctrl" onclick="toggleAlarm()">🔔 Còi: TẮT</button>
         <button class="ctrl" data-c="0,0,-1">↻ Xoay Phải (E)</button>
@@ -502,8 +502,8 @@
     if (currentMode !== 'manual') return;
     let kx = 0, ky = 0, kz = 0;
     if (activeKeys.has('w')) kx += 1; if (activeKeys.has('s')) kx -= 1;
-    if (activeKeys.has('a')) ky += 1; if (activeKeys.has('d')) ky -= 1;
-    if (activeKeys.has('q')) kz += 1; if (activeKeys.has('e')) kz -= 1;
+    if (activeKeys.has('a') || activeKeys.has('q')) kz += 1;
+    if (activeKeys.has('d') || activeKeys.has('e')) kz -= 1;
     if (kx === 0 && ky === 0 && kz === 0) stopDriveOnly(); else sendVel(kx, ky, kz);
   }
   window.addEventListener('keydown', (e) => {

@@ -1,18 +1,21 @@
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>
+#include <math.h>
 #include "config.h"
 
 // ============================================================================
-// DRIVER NHẸ QUA WIRE.H CHO MPU6050, AMG8833 (8x8 THERMAL) & DÒ LINE 5 KÊNH
-// Tự kiểm tra sự hiện diện thiết bị I2C để không treo hệ thống khi test rời
+// DRIVER CẢM BIẾN: MPU6050 (3 TRỤC), AMG8833 (TÙY CHỌN), DÒ LINE 5 KÊNH ADC1
 // ============================================================================
 
 struct ImuData {
     bool ok = false;
-    float ax = 0, ay = 0, az = 9.80665f; // m/s^2
-    float gx = 0, gy = 0, gz = 0;       // rad/s
-    float gz_bias = 0;
+    float ax_g = 0.0f, ay_g = 0.0f, az_g = 1.0f;     // gia tốc (g) cho Web ESP32
+    float ax = 0.0f, ay = 0.0f, az = 9.80665f;       // m/s^2 cho ROS 2 /imu/data_raw
+    float gx_dps = 0.0f, gy_dps = 0.0f, gz_dps = 0.0f; // deg/s
+    float gx = 0.0f, gy = 0.0f, gz = 0.0f;           // rad/s cho ROS 2
+    float gx_offset = 0.0f, gy_offset = 0.0f, gz_offset = 0.0f;
+    float roll_deg = 0.0f, pitch_deg = 0.0f;
 };
 
 struct ThermalData {
@@ -33,85 +36,121 @@ inline bool initMPU6050(ImuData& imu) {
         imu.ok = false;
         return false;
     }
+
     Wire.beginTransmission(MPU6050_ADDR);
     Wire.write(0x6B); // PWR_MGMT_1
-    Wire.write(0x00); // Wake up
-    Wire.endTransmission(true);
+    Wire.write(0x00);
+    if (Wire.endTransmission(true) != 0) {
+        imu.ok = false;
+        return false;
+    }
 
-    // DLPF ~44Hz để lọc nhiễu rung động động cơ
+    // DLPF ~44Hz giảm nhiễu rung động cơ
     Wire.beginTransmission(MPU6050_ADDR);
-    Wire.write(0x1A); // CONFIG
+    Wire.write(0x1A);
     Wire.write(0x03);
     Wire.endTransmission(true);
 
-    // Hiệu chuẩn nhanh gz_bias khi robot đứng yên (~50 mẫu)
-    delay(50);
-    double sum_gz = 0.0;
+    // Gyro +/- 250 dps
+    Wire.beginTransmission(MPU6050_ADDR);
+    Wire.write(0x1B);
+    Wire.write(0x00);
+    Wire.endTransmission(true);
+
+    // Accel +/- 2g
+    Wire.beginTransmission(MPU6050_ADDR);
+    Wire.write(0x1C);
+    Wire.write(0x00);
+    Wire.endTransmission(true);
+
+    delay(40);
+    long sumX = 0, sumY = 0, sumZ = 0;
     int valid = 0;
-    for (int i = 0; i < 50; i++) {
+    for (int i = 0; i < 200; i++) {
         Wire.beginTransmission(MPU6050_ADDR);
-        Wire.write(0x47); // GYRO_ZOUT_H
-        if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)MPU6050_ADDR, (uint8_t)2) == 2) {
-            int16_t raw_gz = (Wire.read() << 8) | Wire.read();
-            sum_gz += (raw_gz / 131.0) * (PI / 180.0);
+        Wire.write(0x43);
+        if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)MPU6050_ADDR, (uint8_t)6) == 6) {
+            int16_t rawGX = (Wire.read() << 8) | Wire.read();
+            int16_t rawGY = (Wire.read() << 8) | Wire.read();
+            int16_t rawGZ = (Wire.read() << 8) | Wire.read();
+            sumX += rawGX;
+            sumY += rawGY;
+            sumZ += rawGZ;
             valid++;
         }
-        delay(4);
+        delay(3);
     }
-    imu.gz_bias = (valid > 0) ? (float)(sum_gz / valid) : 0.0f;
+
+    if (valid > 0) {
+        imu.gx_offset = (float)sumX / (float)valid;
+        imu.gy_offset = (float)sumY / (float)valid;
+        imu.gz_offset = (float)sumZ / (float)valid;
+    }
     imu.ok = true;
     return true;
 }
 
-inline void readMPU6050(ImuData& imu) {
+inline void readMPU6050(ImuData& imu, float dt, int gyro_z_sign = 1) {
     if (!imu.ok) return;
     Wire.beginTransmission(MPU6050_ADDR);
-    Wire.write(0x3B); // ACCEL_XOUT_H
+    Wire.write(0x3B);
     if (Wire.endTransmission(false) != 0) return;
 
     if (Wire.requestFrom((uint8_t)MPU6050_ADDR, (uint8_t)14) == 14) {
-        int16_t ax_raw = (Wire.read() << 8) | Wire.read();
-        int16_t ay_raw = (Wire.read() << 8) | Wire.read();
-        int16_t az_raw = (Wire.read() << 8) | Wire.read();
-        (void)((Wire.read() << 8) | Wire.read()); // bỏ qua nhiệt độ chip
-        int16_t gx_raw = (Wire.read() << 8) | Wire.read();
-        int16_t gy_raw = (Wire.read() << 8) | Wire.read();
-        int16_t gz_raw = (Wire.read() << 8) | Wire.read();
+        int16_t rawAX = (Wire.read() << 8) | Wire.read();
+        int16_t rawAY = (Wire.read() << 8) | Wire.read();
+        int16_t rawAZ = (Wire.read() << 8) | Wire.read();
+        (void)((Wire.read() << 8) | Wire.read());
+        int16_t rawGX = (Wire.read() << 8) | Wire.read();
+        int16_t rawGY = (Wire.read() << 8) | Wire.read();
+        int16_t rawGZ = (Wire.read() << 8) | Wire.read();
 
-        const float acc_scale = 9.80665f / 16384.0f;
-        const float gyro_scale = (PI / 180.0f) / 131.0f;
+        imu.ax_g = (float)rawAX / 16384.0f;
+        imu.ay_g = (float)rawAY / 16384.0f;
+        imu.az_g = (float)rawAZ / 16384.0f;
 
-        imu.ax = ax_raw * acc_scale;
-        imu.ay = ay_raw * acc_scale;
-        imu.az = az_raw * acc_scale;
-        imu.gx = gx_raw * gyro_scale;
-        imu.gy = gy_raw * gyro_scale;
-        imu.gz = gz_raw * gyro_scale - imu.gz_bias;
+        imu.ax = imu.ax_g * 9.80665f;
+        imu.ay = imu.ay_g * 9.80665f;
+        imu.az = imu.az_g * 9.80665f;
+
+        imu.gx_dps = ((float)rawGX - imu.gx_offset) / 131.0f;
+        imu.gy_dps = ((float)rawGY - imu.gy_offset) / 131.0f;
+        imu.gz_dps = (((float)rawGZ - imu.gz_offset) / 131.0f) * (float)gyro_z_sign;
+
+        if (fabsf(imu.gx_dps) < 0.35f) imu.gx_dps = 0.0f;
+        if (fabsf(imu.gy_dps) < 0.35f) imu.gy_dps = 0.0f;
+        if (fabsf(imu.gz_dps) < 0.35f) imu.gz_dps = 0.0f;
+
+        constexpr float DEG2RAD = PI / 180.0f;
+        imu.gx = imu.gx_dps * DEG2RAD;
+        imu.gy = imu.gy_dps * DEG2RAD;
+        imu.gz = imu.gz_dps * DEG2RAD;
+
+        if (dt > 0.0f && dt < 0.5f) {
+            float accRoll  = atan2f(imu.ay_g, imu.az_g) * 180.0f / PI;
+            float accPitch = atan2f(-imu.ax_g, sqrtf(imu.ay_g * imu.ay_g + imu.az_g * imu.az_g)) * 180.0f / PI;
+            imu.roll_deg  = 0.96f * (imu.roll_deg  + imu.gx_dps * dt) + 0.04f * accRoll;
+            imu.pitch_deg = 0.96f * (imu.pitch_deg + imu.gy_dps * dt) + 0.04f * accPitch;
+        }
     }
 }
 
-// --- AMG8833 (Grid-EYE 8x8) ---
+// --- AMG8833 (Grid-EYE 8x8 - tùy chọn) ---
 inline bool initAMG8833(ThermalData& thm) {
     if (!i2cDevicePresent(AMG8833_ADDR)) {
         thm.ok = false;
         return false;
     }
-    // Normal mode
     Wire.beginTransmission(AMG8833_ADDR);
-    Wire.write(0x00);
-    Wire.write(0x00);
+    Wire.write(0x00); Wire.write(0x00);
     Wire.endTransmission(true);
 
-    // Initial reset
     Wire.beginTransmission(AMG8833_ADDR);
-    Wire.write(0x01);
-    Wire.write(0x3F);
+    Wire.write(0x01); Wire.write(0x3F);
     Wire.endTransmission(true);
 
-    // 10 FPS
     Wire.beginTransmission(AMG8833_ADDR);
-    Wire.write(0x02);
-    Wire.write(0x00);
+    Wire.write(0x02); Wire.write(0x00);
     Wire.endTransmission(true);
 
     thm.ok = true;
@@ -120,11 +159,9 @@ inline bool initAMG8833(ThermalData& thm) {
 
 inline void readAMG8833(ThermalData& thm) {
     if (!thm.ok) return;
-
     float max_t = -100.0f;
     float sum_t = 0.0f;
 
-    // Đọc 4 block, mỗi block 16 pixels (32 bytes) để an toàn với buffer Wire 128B
     for (int blk = 0; blk < 4; blk++) {
         uint8_t start_reg = 0x80 + blk * 32;
         Wire.beginTransmission(AMG8833_ADDR);
@@ -149,23 +186,29 @@ inline void readAMG8833(ThermalData& thm) {
     thm.avg_temp = sum_t / 64.0f;
 }
 
-// --- Cảm biến dò line 5 kênh ---
+// --- Cảm biến dò line 5 kênh (Analog ADC1) ---
+static const int LINE_PINS[5] = {LINE_PIN_1, LINE_PIN_2, LINE_PIN_3, LINE_PIN_4, LINE_PIN_5};
+
 inline void initLineSensor() {
-    pinMode(LINE_PIN_1, INPUT);
-    pinMode(LINE_PIN_2, INPUT);
-    pinMode(LINE_PIN_3, INPUT);
-    pinMode(LINE_PIN_4, INPUT);
-    pinMode(LINE_PIN_5, INPUT);
+    analogReadResolution(12);
+    for (int i = 0; i < 5; i++) {
+        pinMode(LINE_PINS[i], INPUT);
+    }
 }
 
-inline uint8_t readLineMask() {
-    const int pins[5] = {LINE_PIN_1, LINE_PIN_2, LINE_PIN_3, LINE_PIN_4, LINE_PIN_5};
+inline void readLineADC(int out_adc[5]) {
+    for (int i = 0; i < 5; i++) {
+        out_adc[i] = analogRead(LINE_PINS[i]);
+    }
+}
+
+inline uint8_t computeLineMask(const int adc[5], const int sampleLine[5], const int sampleBg[5], const int thresh[5]) {
     uint8_t mask = 0;
     for (int i = 0; i < 5; i++) {
-        int val = digitalRead(pins[i]);
-        bool active = LINE_ACTIVE_LOW ? (val == LOW) : (val == HIGH);
-        if (active) mask |= (1 << i);
+        bool onLine = (sampleLine[i] >= sampleBg[i])
+                        ? (adc[i] > thresh[i])
+                        : (adc[i] < thresh[i]);
+        if (onLine) mask |= (1 << i);
     }
-    return mask; // Bit 0 = S1 (trái) ... Bit 4 = S5 (phải)
+    return mask;
 }
-

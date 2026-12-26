@@ -11,7 +11,7 @@ class LineFollowerNode(Node):
         super().__init__('line_follower')
         self.declare_parameter('forward_speed', 0.22)
         self.declare_parameter('kp_angular', 0.65)
-        self.declare_parameter('kp_strafe', 0.12)
+        self.declare_parameter('kp_strafe', 0.0)
 
         self.enabled = False
         self.last_error = 0.0

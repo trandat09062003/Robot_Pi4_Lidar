@@ -444,11 +444,10 @@ class WebDashboardNode(Node):
                 self._publish_twist(0.0, 0.0, -0.75 if left < right else 0.75)
             elif front < 0.70:
                 dir_sign = -1.0 if left < right else 1.0
-                self._publish_twist(0.06, 0.18 * dir_sign, 0.55 * dir_sign)
+                self._publish_twist(0.08, 0.0, 0.65 * dir_sign)
             else:
-                vy_adj = -0.10 if (left < 0.35 and left < right) else (0.10 if (right < 0.35 and right < left) else 0.0)
-                wz_adj = -0.25 if vy_adj < 0 else (0.25 if vy_adj > 0 else 0.0)
-                self._publish_twist(auto_spd, vy_adj, wz_adj)
+                wz_adj = -0.30 if (left < 0.35 and left < right) else (0.30 if (right < 0.35 and right < left) else 0.0)
+                self._publish_twist(auto_spd, 0.0, wz_adj)
             return
 
         if not web_active:

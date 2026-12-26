@@ -298,24 +298,22 @@ class MapPatrolManager:
                 with self.lock:
                     self.patrol_status = 'avoiding'
                 dir_sign = -1.0 if left < right else 1.0
-                return 0.06, 0.16 * dir_sign, 0.50 * dir_sign, True
+                return 0.08, 0.0, 0.65 * dir_sign, True
 
         with self.lock:
             self.patrol_status = 'moving'
 
         target_yaw = math.atan2(dy, dx)
         heading_err = math.atan2(math.sin(target_yaw - ryaw), math.cos(target_yaw - ryaw))
-        wz = _clamp(1.1 * heading_err, -0.8, 0.8)
+        wz = _clamp(1.25 * heading_err, -0.85, 0.85)
 
-        # World velocity -> Robot frame (Omni can move smoothly even while rotating)
+        # Differential drive (2 bánh chủ động): xoay hướng về mục tiêu trước rồi mới chạy thẳng
+        if abs(heading_err) > 0.55:
+            return 0.0, 0.0, wz, True
+
         v_scale = speed if dist > 0.45 else max(0.12, speed * (dist / 0.45))
-        if abs(heading_err) > 1.0:
-            v_scale *= 0.35  # Rotate first when facing away
-        ux = (dx / max(dist, 1e-6)) * v_scale
-        uy = (dy / max(dist, 1e-6)) * v_scale
-        vx = ux * math.cos(ryaw) + uy * math.sin(ryaw)
-        vy = -ux * math.sin(ryaw) + uy * math.cos(ryaw)
-        return _clamp(vx, -0.45, 0.45), _clamp(vy, -0.35, 0.35), wz, True
+        vx = v_scale * max(0.0, math.cos(heading_err))
+        return _clamp(vx, 0.0, 0.45), 0.0, wz, True
 
     def get_status(self):
         slam_on = self.is_slam_running()
