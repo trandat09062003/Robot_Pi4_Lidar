@@ -343,4 +343,16 @@ Trên RViz2 (Laptop/PC), dùng **2D Pose Estimate** để định vị vị trí
      `{"x": 0.12, "y": -0.05, "vx": 0.2, "vy": 0.0, "wz": 0.0, "max_temp": 31.5, "line_mask": 4, "alarm": false}`
    - Giao diện PC có thể gửi lệnh điều khiển xuống `omni_robot/cmd_vel` (`{"vx": 0.2, "vy": 0.0, "wz": 0.0}`) hoặc `omni_robot/alarm_cmd` (`{"on": true}`).
 
+### 8.7. Tự động phát Wi-Fi khi mất mạng & Cấu hình Wi-Fi qua `http://wifi.local`
+Để không phải cắm màn hình hay sửa file IP thủ công khi đổi mạng Wi-Fi mới, chạy 1 lần trên Pi 4:
+```bash
+cd ~/Robot_Pi4_Lidar
+sudo bash scripts/setup_pirobot_local.sh
+```
+Sau khi cài xong:
+- **Khi Pi không bắt được Wi-Fi nào:** sau ~25–40 giây, Pi tự động phát Wi-Fi tên **`PiRobot-Setup`** (mật khẩu mặc định: **`12345678`**).
+- **Đăng nhập Wi-Fi sẵn có:** dùng điện thoại/laptop bắt vào Wi-Fi `PiRobot-Setup`, mở trình duyệt vào **`http://wifi.local`** (hoặc `http://10.42.0.1`), bấm **Quét Wi-Fi**, chọn mạng muốn kết nối và nhập mật khẩu.
+- Nếu nhập sai mật khẩu hoặc kết nối thất bại sau ~25 giây, Pi sẽ tự phát lại `PiRobot-Setup` để bạn thử lại.
+- Khi Pi đã vào mạng Wi-Fi chung, vẫn có thể mở **`http://pirobot.local`** (Dashboard điều khiển) hoặc **`http://wifi.local`** (trang đổi Wi-Fi).
+
 ---

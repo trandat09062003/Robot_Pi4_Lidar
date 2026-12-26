@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cấu hình Wi-Fi Robot — wifi.local</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #101829;
+      --panel2: #0a101d;
+      --border: #24324a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #0f1c34 0%, var(--bg) 60%);
+      color: var(--text);
+      padding: 16px;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 680px; margin: 0 auto; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 10px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px 16px; margin-bottom: 14px;
+    }
+    .title { font-size: 1.05rem; font-weight: 800; color: #f8fafc; }
+    .sub { font-size: 0.78rem; color: var(--muted); margin-top: 3px; }
+    .pill {
+      padding: 5px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+      background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); color: var(--cyan);
+    }
+    .pill.ok { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.45); color: #4ade80; }
+    .pill.warn { background: rgba(245,158,11,.15); border-color: rgba(245,158,11,.45); color: #fbbf24; }
+    .pill.bad { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.55); color: #f87171; }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px; margin-bottom: 14px;
+    }
+    .card-hdr {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid rgba(36,50,74,0.7);
+    }
+    .card-hdr h3 { margin: 0; font-size: 0.96rem; color: #f1f5f9; }
+    .kv {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px; background: var(--panel2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px; font-size: 0.84rem;
+    }
+    .kv b { color: #f8fafc; font-family: ui-monospace, monospace; }
+    .kv span { color: var(--muted); display: block; font-size: 0.74rem; margin-bottom: 2px; }
+
+    .alert {
+      display: none; padding: 10px 12px; border-radius: 10px; margin-bottom: 12px;
+      font-size: 0.84rem; line-height: 1.45; font-weight: 600;
+    }
+    .alert.show { display: block; }
+    .alert.info { background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.4); color: #bae6fd; }
+    .alert.ok { background: rgba(34,197,94,.14); border: 1px solid rgba(34,197,94,.45); color: #bbf7d0; }
+    .alert.err { background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.45); color: #fecaca; }
+
+    .net-list {
+      display: flex; flex-direction: column; gap: 7px; max-height: 260px; overflow-y: auto;
+      margin-bottom: 12px;
+    }
+    .net-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel2); cursor: pointer; transition: border-color 0.15s;
+    }
+    .net-item:hover, .net-item.selected { border-color: var(--cyan); background: rgba(56,189,248,0.10); }
+    .net-name { font-weight: 700; font-size: 0.9rem; color: #f8fafc; }
+    .net-meta { font-size: 0.76rem; color: var(--muted); }
+
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin: 8px 0 4px; font-weight: 600; }
+    input[type=text], input[type=password] {
+      width: 100%; background: var(--panel2); color: #f8fafc;
+      border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+      font-size: 0.92rem;
+    }
+    input:focus { outline: none; border-color: var(--cyan); }
+    .pw-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.8rem; color: var(--muted); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button, a.btn {
+      padding: 10px 14px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--panel2); color: #f8fafc; font-weight: 700; font-size: 0.86rem;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    button:hover, a.btn:hover { border-color: var(--cyan); }
+    button.primary { background: linear-gradient(135deg, #0284c7, #0369a1); border-color: var(--cyan); color: #fff; flex: 1; }
+    button.warn { background: rgba(245,158,11,.15); border-color: var(--amber); color: #fde68a; }
+    a.dash { background: rgba(34,197,94,.16); border-color: var(--green); color: #bbf7d0; }
+    .saved-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .saved-chip {
+      display: inline-flex; align-items: center; gap: 6px; background: var(--panel2);
+      border: 1px solid var(--border); border-radius: 999px; padding: 5px 10px; font-size: 0.78rem;
+    }
+    .saved-chip button { padding: 2px 6px; border-radius: 999px; font-size: 0.72rem; border-color: #7f1d1d; color: #fca5a5; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <div class="title">📶 Cấu hình Wi-Fi Raspberry Pi 4</div>
+      <div class="sub">Truy cập nhanh qua <code>http://wifi.local</code> • Hotspot dự phòng: <b id="apInfo">PiRobot-Setup</b></div>
+    </div>
+    <span id="statusPill" class="pill">Đang kiểm tra...</span>
+  </div>
+
+  <div id="msgBox" class="alert"></div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <h3>1. Trạng thái mạng hiện tại</h3>
+      <a class="btn dash" href="/dashboard">🤖 Mở Robot Dashboard</a>
+    </div>
+    <div class="kv">
+      <div><span>Chế độ</span><b id="stMode">--</b></div>
+      <div><span>Tên Wi-Fi (SSID)</span><b id="stSsid">--</b></div>
+      <div><span>Địa chỉ IP</span><b id="stIp">--</b></div>
+      <div><span>Card mạng</span><b id="stIface">--</b></div>
+    </div>
+    <div class="btn-row">
+      <button onclick="refreshStatus()">🔄 Làm mới trạng thái</button>
+      <button class="warn" onclick="enableHotspot()">📡 Phát Wi-Fi (Hotspot)</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <h3>2. Chọn &amp; Đăng nhập Wi-Fi sẵn có</h3>
+      <button onclick="scanWifi()" id="scanBtn">🔍 Quét Wi-Fi</button>
+    </div>
+
+    <div id="netList" class="net-list">
+      <div class="net-meta">Bấm "Quét Wi-Fi" để tìm các mạng xung quanh hoặc nhập trực tiếp bên dưới.</div>
+    </div>
+
+    <label for="ssidInput">Tên Wi-Fi (SSID)</label>
+    <input id="ssidInput" type="text" placeholder="Chọn ở trên hoặc nhập tên Wi-Fi..." autocomplete="off" />
+
+    <label for="passInput">Mật khẩu Wi-Fi (để trống nếu mạng mở)</label>
+    <input id="passInput" type="password" placeholder="Nhập mật khẩu Wi-Fi..." autocomplete="current-password" />
+    <label class="pw-row">
+      <input type="checkbox" onchange="document.getElementById('passInput').type = this.checked ? 'text' : 'password'" />
+      Hiện mật khẩu
+    </label>
+
+    <div class="btn-row">
+      <button class="primary" id="connectBtn" onclick="connectWifi()">✅ Kết nối Wi-Fi này</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <h3>3. Mạng Wi-Fi đã lưu trên Pi</h3>
+    </div>
+    <div id="savedList" class="saved-wrap">
+      <span class="net-meta">Đang tải...</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  let selectedSsid = '';
+
+  function showMsg(text, kind) {
+    const box = document.getElementById('msgBox');
+    if (!text) { box.className = 'alert'; box.textContent = ''; return; }
+    box.className = 'alert show ' + (kind || 'info');
+    box.textContent = text;
+  }
+
+  async function refreshStatus() {
+    try {
+      const r = await fetch('/api/wifi/status');
+      const d = await r.json();
+      document.getElementById('apInfo').textContent = `${d.hotspot_ssid} (MK: ${d.hotspot_pass})`;
+      document.getElementById('stSsid').textContent = d.ssid || '--';
+      document.getElementById('stIp').textContent = d.ip || '--';
+      document.getElementById('stIface').textContent = d.iface || '--';
+
+      const pill = document.getElementById('statusPill');
+      if (d.mode === 'connected') {
+        pill.className = 'pill ok';
+        pill.textContent = `Đã kết nối: ${d.ssid}`;
+        document.getElementById('stMode').textContent = 'Wi-Fi Client (LAN)';
+      } else if (d.mode === 'hotspot') {
+        pill.className = 'pill warn';
+        pill.textContent = `Đang phát: ${d.hotspot_ssid}`;
+        document.getElementById('stMode').textContent = 'Hotspot AP';
+      } else if (d.mode === 'connecting') {
+        pill.className = 'pill';
+        pill.textContent = `Đang kết nối ${d.connecting_ssid}...`;
+        document.getElementById('stMode').textContent = 'Đang chuyển mạng...';
+      } else {
+        pill.className = 'pill bad';
+        pill.textContent = 'Chưa có Wi-Fi';
+        document.getElementById('stMode').textContent = 'Ngắt kết nối';
+      }
+
+      if (d.last_error) showMsg('⚠️ ' + d.last_error, 'err');
+
+      const savedWrap = document.getElementById('savedList');
+      const saved = d.saved_ssids || [];
+      if (saved.length === 0) {
+        savedWrap.innerHTML = '<span class="net-meta">Chưa có mạng Wi-Fi nào được lưu.</span>';
+      } else {
+        savedWrap.innerHTML = saved.map(s => `
+          <span class="saved-chip">
+            <span>${escapeHtml(s)}</span>
+            <button onclick="forgetWifi('${encodeURIComponent(s)}')">Quên</button>
+          </span>
+        `).join('');
+      }
+    } catch (e) {
+      document.getElementById('statusPill').className = 'pill bad';
+      document.getElementById('statusPill').textContent = 'Mất kết nối tới Pi';
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  async function scanWifi() {
+    const btn = document.getElementById('scanBtn');
+    const list = document.getElementById('netList');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang quét...';
+    try {
+      const r = await fetch('/api/wifi/scan');
+      const d = await r.json();
+      const nets = d.networks || [];
+      if (nets.length === 0) {
+        list.innerHTML = '<div class="net-meta">Không quét được Wi-Fi (hoặc chip Wi-Fi đang ở chế độ Hotspot). Hãy nhập trực tiếp tên Wi-Fi bên dưới.</div>';
+      } else {
+        list.innerHTML = (d.from_cache ? '<div class="net-meta">Hiển thị danh sách quét trước khi bật Hotspot:</div>' : '') +
+          nets.map(n => `
+            <div class="net-item ${selectedSsid === n.ssid ? 'selected' : ''}" onclick="pickSsid(this, '${encodeURIComponent(n.ssid)}')">
+              <div>
+                <div class="net-name">${n.in_use ? '✅ ' : ''}${escapeHtml(n.ssid)}</div>
+                <div class="net-meta">${n.secured ? '🔒 ' + escapeHtml(n.security) : '🔓 Mở'}</div>
+              </div>
+              <div class="pill ${n.signal >= 60 ? 'ok' : (n.signal >= 35 ? 'warn' : '')}">${n.signal}%</div>
+            </div>
+          `).join('');
+      }
+    } catch (e) {
+      showMsg('Lỗi khi quét Wi-Fi: ' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔍 Quét Wi-Fi';
+    }
+  }
+
+  function pickSsid(el, encoded) {
+    selectedSsid = decodeURIComponent(encoded);
+    document.getElementById('ssidInput').value = selectedSsid;
+    document.querySelectorAll('.net-item').forEach(x => x.classList.remove('selected'));
+    el.classList.add('selected');
+    document.getElementById('passInput').focus();
+  }
+
+  async function connectWifi() {
+    const ssid = document.getElementById('ssidInput').value.trim();
+    const password = document.getElementById('passInput').value;
+    if (!ssid) { showMsg('Vui lòng chọn hoặc nhập tên Wi-Fi (SSID).', 'err'); return; }
+
+    const btn = document.getElementById('connectBtn');
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/wifi/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ssid, password })
+      });
+      const d = await r.json();
+      if (!d.ok) {
+        showMsg('⚠️ ' + (d.error || 'Không thể kết nối'), 'err');
+      } else {
+        showMsg(
+          `⏳ ${d.message} Hãy chuyển điện thoại/máy tính sang Wi-Fi "${ssid}" rồi mở lại http://pirobot.local hoặc http://wifi.local.`,
+          'ok'
+        );
+      }
+    } catch (e) {
+      showMsg('⚠️ Mất kết nối tạm thời khi Pi chuyển Wi-Fi. Hãy kết nối vào Wi-Fi mới rồi mở lại http://wifi.local.', 'info');
+    } finally {
+      setTimeout(() => { btn.disabled = false; }, 3000);
+    }
+  }
+
+  async function enableHotspot() {
+    showMsg('⏳ Đang chuyển sang phát Wi-Fi Hotspot...', 'info');
+    try {
+      const r = await fetch('/api/wifi/hotspot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      if (d.ok) showMsg('✅ ' + d.message, 'ok');
+      else showMsg('⚠️ ' + (d.error || 'Không bật được Hotspot'), 'err');
+      refreshStatus();
+    } catch (e) {
+      showMsg('⚠️ Pi đang chuyển sang chế độ phát Wi-Fi. Hãy bắt Wi-Fi PiRobot-Setup rồi mở http://wifi.local.', 'info');
+    }
+  }
+
+  async function forgetWifi(encoded) {
+    const ssid = decodeURIComponent(encoded);
+    const r = await fetch('/api/wifi/forget', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid })
+    });
+    const d = await r.json();
+    if (!d.ok) showMsg('⚠️ ' + (d.error || 'Không xóa được mạng'), 'err');
+    else showMsg('🗑️ Đã xóa mạng đã lưu: ' + ssid, 'info');
+    refreshStatus();
+  }
+
+  refreshStatus();
+  scanWifi();
+  setInterval(refreshStatus, 4000);
+</script>
+</body>
+</html>

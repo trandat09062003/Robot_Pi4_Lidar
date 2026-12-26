@@ -11,7 +11,8 @@ mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/omni-robot.service" <<EOF
 [Unit]
 Description=Omni Robot 4-Wheel ROS 2 Bringup & WebServer
-After=network-online.target
+After=network.target
+Wants=network.target
 
 [Service]
 Type=simple
@@ -33,7 +34,8 @@ if [ "$EUID" -eq 0 ]; then
     cat > /etc/systemd/system/omni-robot.service <<EOF
 [Unit]
 Description=Omni Robot 4-Wheel ROS 2 Bringup & WebServer
-After=network-online.target
+After=network.target
+Wants=network.target
 
 [Service]
 Type=simple

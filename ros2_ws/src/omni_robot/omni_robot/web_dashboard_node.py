@@ -22,6 +22,7 @@ from tf2_ros import Buffer, TransformListener
 
 from omni_robot.map_patrol import MapPatrolManager
 from omni_robot.vision_detector import CameraVisionManager
+from omni_robot import wifi_manager
 
 
 class WebDashboardNode(Node):
@@ -35,6 +36,7 @@ class WebDashboardNode(Node):
 
         pkg_share = get_package_share_directory('omni_robot')
         self.html_path = os.path.join(pkg_share, 'web', 'dashboard.html')
+        self.wifi_html_path = os.path.join(pkg_share, 'web', 'wifi.html')
         self.lidar_params_file = os.path.join(pkg_share, 'config', 'ydlidar_x4.yaml')
         slam_params_file = os.path.join(pkg_share, 'config', 'slam_toolbox.yaml')
         models_dir = os.path.join(pkg_share, 'models')
@@ -159,14 +161,35 @@ class WebDashboardNode(Node):
                         body.get('speed', 0.24),
                     )
                     self._send_json(res)
+                elif parsed.path == '/api/wifi/connect':
+                    res = wifi_manager.connect_wifi_async(body.get('ssid', ''), body.get('password', ''))
+                    self._send_json(res)
+                elif parsed.path == '/api/wifi/hotspot':
+                    self._send_json(wifi_manager.start_hotspot())
+                elif parsed.path == '/api/wifi/forget':
+                    self._send_json(wifi_manager.forget_network(body.get('ssid', '')))
                 else:
                     self._send_json({'error': 'not found'}, code=404)
 
             def do_GET(self):
                 parsed = urlparse(self.path)
                 qs = parse_qs(parsed.query)
+                host_hdr = (self.headers.get('Host') or '').split(':')[0].strip().lower()
 
-                if parsed.path == '/':
+                if parsed.path == '/wifi' or (parsed.path == '/' and host_hdr == 'wifi.local'):
+                    try:
+                        with open(node_ref.wifi_html_path, 'rb') as f:
+                            body = f.read()
+                    except OSError:
+                        body = b'<h1>wifi.html not found</h1>'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                elif parsed.path in ('/', '/dashboard'):
                     try:
                         with open(node_ref.html_path, 'rb') as f:
                             body = f.read()
@@ -178,6 +201,12 @@ class WebDashboardNode(Node):
                     self.send_header('Content-Length', str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+
+                elif parsed.path == '/api/wifi/status':
+                    self._send_json(wifi_manager.get_status())
+
+                elif parsed.path == '/api/wifi/scan':
+                    self._send_json(wifi_manager.scan_networks(rescan=True))
 
                 elif parsed.path == '/api/state':
                     cam_st = node_ref.cam_mgr.get_status()
