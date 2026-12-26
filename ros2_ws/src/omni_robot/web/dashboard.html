@@ -860,6 +860,10 @@
       }
       if (d.lidar_status === 'error' && d.lidar_msg) {
         document.getElementById('scanInfo').textContent = `⚠️ Lỗi LiDAR: ${d.lidar_msg}`;
+      } else if (d.lidar_status === 'running') {
+        document.getElementById('scanInfo').textContent = 'Đang quét 360° trực tiếp (ROS 2 /scan)';
+      } else if (d.lidar_status === 'starting') {
+        document.getElementById('scanInfo').textContent = 'Đang khởi động LiDAR...';
       }
 
       // Camera & YOLO Person Detection
@@ -936,8 +940,12 @@
 
   renderModeUI();
   refreshAlerts();
-  setInterval(pollState, 180);
-  pollState();
+  let pollTimer = null;
+  async function pollLoop() {
+    await pollState();
+    pollTimer = setTimeout(pollLoop, 250);
+  }
+  pollLoop();
 </script>
 </body>
 </html>

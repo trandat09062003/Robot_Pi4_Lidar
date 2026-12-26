@@ -45,8 +45,14 @@ class WebDashboardNode(Node):
         alerts_dir = os.path.join(ws_omni_dir, 'alerts') if os.path.isdir(ws_omni_dir) else os.path.expanduser('~/.omni_robot/alerts')
 
         self.lock = threading.Lock()
+        self.start_time = time.monotonic()
         self.lidar_lock = threading.Lock()
         self.lidar_proc = None
+        self.lidar_user_disabled = False
+        self.lidar_retry_count = 0
+        self.lidar_max_retries = 2
+        self.last_lidar_retry_time = 0.0
+        self.lidar_ever_seen_service = False
         self.last_scan_time = 0.0
         self.prev_scan_cb_time = 0.0
         self.scan_hz = 0.0
@@ -129,12 +135,29 @@ class WebDashboardNode(Node):
 
             def _send_json(self, obj, code=200):
                 body = json.dumps(obj).encode('utf-8')
-                self.send_response(code)
-                self.send_header('Content-Type', 'application/json; charset=utf-8')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(code)
+                    self.send_header('Content-Type', 'application/json; charset=utf-8')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass
+
+            def do_HEAD(self):
+                parsed = urlparse(self.path)
+                try:
+                    if parsed.path == '/':
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Cache-Control', 'no-store')
+                        self.end_headers()
+                    else:
+                        self.send_response(200 if parsed.path.startswith('/api/') else 404)
+                        self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass
 
             def _read_json_body(self):
                 length = int(self.headers.get('Content-Length', '0'))
@@ -172,12 +195,15 @@ class WebDashboardNode(Node):
                             body = f.read()
                     except OSError:
                         body = b'<h1>dashboard.html not found</h1>'
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/html; charset=utf-8')
-                    self.send_header('Cache-Control', 'no-store')
-                    self.send_header('Content-Length', str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    try:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Cache-Control', 'no-store')
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                        pass
 
                 elif parsed.path == '/api/state':
                     cam_st = node_ref.cam_mgr.get_status()
@@ -308,7 +334,19 @@ class WebDashboardNode(Node):
                 else:
                     self._send_json({'error': 'not found'}, code=404)
 
-        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        class RobustHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+            request_queue_size = 64
+
+            def handle_error(self, request, client_address):
+                import sys
+                exc = sys.exc_info()[1]
+                if isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+                    return
+                super().handle_error(request, client_address)
+
+        self.httpd = RobustHTTPServer((self.host, self.port), Handler)
         self.http_thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.http_thread.start()
         self.get_logger().info(f'WebServer đang chạy tại http://{self.host}:{self.port}')
@@ -533,10 +571,13 @@ class WebDashboardNode(Node):
     def set_lidar_running(self, enable: bool) -> dict:
         with self.lidar_lock:
             if enable:
+                self.lidar_user_disabled = False
+                self.lidar_retry_count = 0
                 if self.lidar_proc is not None and self.lidar_proc.poll() is None:
                     return {'ok': True, 'lidar_on': True, 'lidar_status': self.state['lidar_status']}
                 if self.start_scan_cli.service_is_ready():
                     self.start_scan_cli.call_async(Empty.Request())
+                    self.last_lidar_retry_time = time.monotonic()
                     with self.lock:
                         self.state['lidar_on'] = True
                         self.state['lidar_status'] = 'starting'
@@ -545,9 +586,10 @@ class WebDashboardNode(Node):
                 self._spawn_lidar_proc()
                 return {'ok': True, 'lidar_on': True, 'lidar_status': 'starting'}
 
+            self.lidar_user_disabled = True
             self._stop_lidar_proc()
             if self.stop_scan_cli.service_is_ready():
-                subprocess.run(['pkill', '-INT', '-f', 'ydlidar_ros2_driver_node'], check=False)
+                self.stop_scan_cli.call_async(Empty.Request())
             with self.lock:
                 self.last_scan_time = 0.0
                 self.scan_hz = 0.0
@@ -618,13 +660,44 @@ class WebDashboardNode(Node):
         now = time.monotonic()
         with self.lidar_lock:
             proc_alive = self.lidar_proc is not None and self.lidar_proc.poll() is None
+            user_disabled = self.lidar_user_disabled
+            last_retry = self.last_lidar_retry_time
+            retry_cnt = self.lidar_retry_count
+            ever_seen = self.lidar_ever_seen_service
         scan_fresh = self.last_scan_time > 0.0 and (now - self.last_scan_time) < 2.5
         ext_alive = self.stop_scan_cli.service_is_ready()
+
+        if ext_alive:
+            with self.lidar_lock:
+                self.lidar_ever_seen_service = True
+                ever_seen = True
+
+        if scan_fresh:
+            with self.lidar_lock:
+                self.lidar_retry_count = 0
+
+        # Bounded retry (max 2) if driver node is alive but stopped producing scans unexpectedly
+        if not user_disabled and not scan_fresh and ext_alive and self.start_scan_cli.service_is_ready():
+            if retry_cnt < self.lidar_max_retries and (now - last_retry) > 15.0:
+                with self.lidar_lock:
+                    self.last_lidar_retry_time = now
+                    self.lidar_retry_count += 1
+                self.get_logger().info(f'LiDAR chưa có dữ liệu /scan -> tự động gọi lại /start_scan ({retry_cnt + 1}/{self.lidar_max_retries})')
+                self.start_scan_cli.call_async(Empty.Request())
 
         with self.lock:
             if scan_fresh:
                 self.state['lidar_on'] = True
                 self.state['lidar_status'] = 'running'
+                self.state['lidar_msg'] = ''
+            elif user_disabled:
+                self.state['scan_pts'] = []
+                self.state['scan_total'] = 0
+                self.state['scan_hz'] = 0.0
+                self.state['scan_nearest'] = None
+                self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
+                self.state['lidar_on'] = False
+                self.state['lidar_status'] = 'stopped'
             elif proc_alive or ext_alive:
                 self.state['lidar_on'] = True
                 self.state['lidar_status'] = 'starting'
@@ -636,7 +709,11 @@ class WebDashboardNode(Node):
                 self.state['scan_sectors'] = {'front': None, 'rear': None, 'left': None, 'right': None}
                 self.state['lidar_on'] = False
                 if self.state['lidar_status'] != 'error':
-                    self.state['lidar_status'] = 'stopped'
+                    if not ever_seen and (now - self.start_time) > 15.0 and os.path.exists('/dev/ydlidar'):
+                        self.state['lidar_status'] = 'error'
+                        self.state['lidar_msg'] = 'LiDAR bị ngắt/không khởi động được (thường do sụt áp/over-current cổng USB Pi 4 — hãy cấp nguồn 5V ngoài vào USB_PWR của YDLIDAR X4)'
+                    else:
+                        self.state['lidar_status'] = 'stopped'
 
     def _tmax_cb(self, msg: Float32):
         with self.lock:

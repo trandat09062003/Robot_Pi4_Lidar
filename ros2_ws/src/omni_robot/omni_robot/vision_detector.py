@@ -51,7 +51,7 @@ class CameraVisionManager:
         self._net = None
         self._out_layers = None
         self._hog = None
-        self._init_detector()
+        self.detector_name = 'loading' if cv2 is not None else 'unavailable'
         self._load_existing_alerts()
 
         self.cap_thread = threading.Thread(target=self._capture_loop, daemon=True)
@@ -131,6 +131,28 @@ class CameraVisionManager:
                 candidates.append((f'/dev/{name}', label or name))
         return candidates
 
+    def _open_capture(self, dev_path: str, use_mjpg: bool = True):
+        """Open a V4L2 camera device, preferring MJPG to reduce USB 2.0 bandwidth/power on Pi 4."""
+        cap = cv2.VideoCapture(dev_path, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            return None, None
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+        if use_mjpg:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FPS, 15)
+
+        ok_read, frame = cap.read()
+        if not ok_read or frame is None:
+            cap.release()
+            return None, None
+        return cap, frame
+
     def _capture_loop(self):
         if cv2 is None:
             with self.lock:
@@ -153,34 +175,40 @@ class CameraVisionManager:
 
             opened = False
             for dev_path, dev_label in devices:
-                cap = cv2.VideoCapture(dev_path, cv2.CAP_V4L2)
-                if not cap.isOpened():
-                    cap.release()
-                    continue
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                cap.set(cv2.CAP_PROP_FPS, 20)
-
-                ok_read, frame = cap.read()
-                if not ok_read or frame is None:
-                    cap.release()
+                cap, frame = self._open_capture(dev_path, use_mjpg=True)
+                mode_tag = 'MJPG'
+                if cap is None:
+                    cap, frame = self._open_capture(dev_path, use_mjpg=False)
+                    mode_tag = 'default'
+                if cap is None:
                     continue
 
                 opened = True
-                self.logger.info(f'Đã kết nối Camera: {dev_path} ({dev_label})')
+                self.logger.info(f'Đã kết nối Camera: {dev_path} ({dev_label}, {mode_tag})')
                 frame_cnt = 0
                 fps_t0 = time.monotonic()
+                fail_count = 0
 
                 while self.running:
-                    ok_read, frame = cap.read()
-                    if not ok_read or frame is None:
-                        break
+                    if frame is None:
+                        ok_read, frame = cap.read()
+                        if not ok_read or frame is None:
+                            frame = None
+                            if not os.path.exists(dev_path):
+                                break
+                            fail_count += 1
+                            if fail_count >= 5:
+                                break
+                            time.sleep(0.05)
+                            continue
+                    fail_count = 0
 
                     with self.frame_lock:
                         self.raw_frame = frame.copy()
                         self.raw_frame_id += 1
 
                     annotated = self._annotate_frame(frame)
+                    frame = None
                     enc_ok, buf = cv2.imencode('.jpg', annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                     if enc_ok:
                         jpg = buf.tobytes()
@@ -246,6 +274,7 @@ class CameraVisionManager:
     def _detect_loop(self):
         if cv2 is None:
             return
+        self._init_detector()
         last_seen_id = 0
         while self.running:
             with self.lock:
@@ -283,6 +312,9 @@ class CameraVisionManager:
             if detected and (now - self.last_alert_save_time) >= 4.0:
                 self.last_alert_save_time = now
                 self._record_alert(frame, boxes, max_conf)
+
+            # Throttle AI inference on Pi 4 to avoid 100% CPU heat / power droop on USB rail
+            time.sleep(0.35)
 
     def _run_person_detect(self, frame):
         h, w = frame.shape[:2]

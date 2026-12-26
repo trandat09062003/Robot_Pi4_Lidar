@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
@@ -69,11 +69,16 @@ def generate_launch_description():
         }],
     )
 
-    ydlidar_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(pkg_ydlidar, 'launch', 'ydlidar_launch.py')
-        ),
-        launch_arguments={'params_file': ydlidar_params}.items(),
+    ydlidar_launch = TimerAction(
+        period=4.0,
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(pkg_ydlidar, 'launch', 'ydlidar_launch.py')
+                ),
+                launch_arguments={'params_file': ydlidar_params}.items(),
+            )
+        ],
         condition=IfCondition(LaunchConfiguration('enable_lidar')),
     )
 

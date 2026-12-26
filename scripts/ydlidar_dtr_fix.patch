@@ -1,11 +1,12 @@
 diff --git a/src/ydlidar_ros2_driver_node.cpp b/src/ydlidar_ros2_driver_node.cpp
-index 8ad8684..fcf2107 100755
+index 8ad8684..d540671 100755
 --- a/src/ydlidar_ros2_driver_node.cpp
 +++ b/src/ydlidar_ros2_driver_node.cpp
-@@ -28,6 +28,18 @@
+@@ -28,6 +28,19 @@
  #include <iostream>
  #include <string>
  #include <signal.h>
++#include <atomic>
 +#include <fcntl.h>
 +#include <sys/ioctl.h>
 +#include <termios.h>
@@ -21,7 +22,7 @@ index 8ad8684..fcf2107 100755
  
  #define ROS2Verision "1.0.1"
  
-@@ -43,6 +55,7 @@ int main(int argc, char *argv[]) {
+@@ -43,6 +56,7 @@ int main(int argc, char *argv[]) {
    std::string str_optvalue = "/dev/ydlidar";
    node->declare_parameter("port", str_optvalue);
    node->get_parameter("port", str_optvalue);
@@ -29,7 +30,7 @@ index 8ad8684..fcf2107 100755
    ///lidar port
    laser.setlidaropt(LidarPropSerialPort, str_optvalue.c_str(), str_optvalue.size());
  
-@@ -120,11 +133,13 @@ int main(int argc, char *argv[]) {
+@@ -120,11 +134,13 @@ int main(int argc, char *argv[]) {
    node->declare_parameter("intensity", b_optvalue);
    node->get_parameter("intensity", b_optvalue);
    laser.setlidaropt(LidarPropIntenstiy, &b_optvalue, sizeof(bool));
@@ -45,22 +46,68 @@ index 8ad8684..fcf2107 100755
    //是否启用调试
    b_optvalue = false;
    node->declare_parameter("debug", b_optvalue);
-@@ -182,6 +197,9 @@ int main(int argc, char *argv[]) {
+@@ -161,6 +177,29 @@ int main(int argc, char *argv[]) {
+   node->get_parameter("invalid_range_is_inf", invalid_range_is_inf);
+ 
+ 
++  // Wait briefly for USB serial symlink (/dev/ydlidar) to exist and settle (e.g. after boot or USB re-enumeration)
++  bool port_ready = false;
++  bool waited_for_port = false;
++  for (int attempt = 0; attempt < 20 && rclcpp::ok(); ++attempt) {
++    if (access(serial_port_path.c_str(), R_OK | W_OK) == 0) {
++      port_ready = true;
++      break;
++    }
++    if (attempt == 0) {
++      RCLCPP_WARN(node->get_logger(), "[YDLIDAR] Waiting for serial port %s...", serial_port_path.c_str());
++    }
++    waited_for_port = true;
++    usleep(500 * 1000);
++  }
++  if (!port_ready) {
++    RCLCPP_ERROR(node->get_logger(), "[YDLIDAR] Serial port %s not available after waiting", serial_port_path.c_str());
++    rclcpp::shutdown();
++    return -1;
++  }
++  if (waited_for_port) {
++    usleep(300 * 1000);
++  }
++
+   bool ret = laser.initialize();
+   if (ret) 
+   {
+@@ -182,43 +221,85 @@ int main(int argc, char *argv[]) {
      }
      //启动扫描
      ret = laser.turnOn();
 +    if (motor_dtr_ctrl) {
 +      set_serial_dtr(serial_port_path, ret);
 +    }
++    if (!ret) {
++      RCLCPP_ERROR(node->get_logger(), "[YDLIDAR] Failed to turn on scan: %s", laser.DescribeError());
++      if (motor_dtr_ctrl) {
++        set_serial_dtr(serial_port_path, false);
++      }
++      laser.disconnecting();
++      rclcpp::shutdown();
++      return -1;
++    }
    } 
    else 
    {
-@@ -193,21 +211,35 @@ int main(int argc, char *argv[]) {
+     RCLCPP_ERROR(node->get_logger(), "%s\n", laser.DescribeError());
++    laser.disconnecting();
++    rclcpp::shutdown();
+     return -1;
+   }
+   
+   auto laser_pub = node->create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
    auto pc_pub = node->create_publisher<sensor_msgs::msg::PointCloud>("point_cloud", rclcpp::SensorDataQoS());
++  std::atomic<bool> scan_paused(false);
    
    auto stop_scan_service =
 -    [&laser](const std::shared_ptr<rmw_request_id_t> request_header,
-+    [&laser, &serial_port_path, motor_dtr_ctrl](const std::shared_ptr<rmw_request_id_t> request_header,
++    [&laser, &serial_port_path, motor_dtr_ctrl, &scan_paused](const std::shared_ptr<rmw_request_id_t> request_header,
    const std::shared_ptr<std_srvs::srv::Empty::Request> req,
    std::shared_ptr<std_srvs::srv::Empty::Response> response) -> bool
    {
@@ -68,6 +115,7 @@ index 8ad8684..fcf2107 100755
 +    (void)request_header;
 +    (void)req;
 +    (void)response;
++    scan_paused.store(true);
 +    bool ok = laser.turnOff();
 +    if (motor_dtr_ctrl) {
 +      set_serial_dtr(serial_port_path, false);
@@ -79,7 +127,7 @@ index 8ad8684..fcf2107 100755
  
    auto start_scan_service =
 -    [&laser](const std::shared_ptr<rmw_request_id_t> request_header,
-+    [&laser, &serial_port_path, motor_dtr_ctrl](const std::shared_ptr<rmw_request_id_t> request_header,
++    [&laser, &serial_port_path, motor_dtr_ctrl, &scan_paused](const std::shared_ptr<rmw_request_id_t> request_header,
    const std::shared_ptr<std_srvs::srv::Empty::Request> req,
    std::shared_ptr<std_srvs::srv::Empty::Response> response) -> bool
    {
@@ -91,11 +139,51 @@ index 8ad8684..fcf2107 100755
 +    if (motor_dtr_ctrl) {
 +      set_serial_dtr(serial_port_path, ok);
 +    }
++    if (ok) {
++      scan_paused.store(false);
++    }
 +    return ok;
    };
  
    auto start_service = node->create_service<std_srvs::srv::Empty>("start_scan",start_scan_service);
-@@ -290,6 +322,9 @@ int main(int argc, char *argv[]) {
+ 
+   rclcpp::WallRate loop_rate(20);
++  int consecutive_fail = 0;
++  bool exit_for_reconnect = false;
+ 
+   while (ret && rclcpp::ok()) {
++    if (scan_paused.load()) {
++      consecutive_fail = 0;
++      rclcpp::spin_some(node);
++      loop_rate.sleep();
++      continue;
++    }
+ 
+     LaserScan scan;//
+ 
+     if (laser.doProcessSimple(scan)) {
++      consecutive_fail = 0;
+ 
+       auto scan_msg = std::make_shared<sensor_msgs::msg::LaserScan>();
+       auto pc_msg = std::make_shared<sensor_msgs::msg::PointCloud>();
+@@ -279,7 +360,15 @@ int main(int argc, char *argv[]) {
+       pc_pub->publish(*pc_msg);
+ 
+     } else {
+-      RCLCPP_ERROR(node->get_logger(), "[YDLIDAR] Failed to get scan data");
++      ++consecutive_fail;
++      if (consecutive_fail == 1 || consecutive_fail % 20 == 0) {
++        RCLCPP_ERROR(node->get_logger(), "[YDLIDAR] Failed to get scan data (%d)", consecutive_fail);
++      }
++      if (consecutive_fail >= 120) {
++        RCLCPP_ERROR(node->get_logger(), "[YDLIDAR] Too many scan failures, exiting for respawn/reconnect");
++        exit_for_reconnect = true;
++        break;
++      }
+     }
+     if (!rclcpp::ok()) {
+       break;
+@@ -290,7 +379,10 @@ int main(int argc, char *argv[]) {
  
    RCLCPP_INFO(node->get_logger(), "[YDLIDAR] Now YDLIDAR is stopping...");
    laser.turnOff();
@@ -104,4 +192,6 @@ index 8ad8684..fcf2107 100755
 +  }
    laser.disconnecting();
    rclcpp::shutdown();
-   return 0;
+-  return 0;
++  return exit_for_reconnect ? -1 : 0;
+ }
