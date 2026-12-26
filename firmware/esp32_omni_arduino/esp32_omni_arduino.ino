@@ -1325,6 +1325,10 @@ void initWiFi() {
 // ============================================================================
 // SETUP & LOOP CHÍNH (50 Hz)
 // ============================================================================
+inline void setBuzzer(bool on) {
+    digitalWrite(BUZZER_PIN, (on ^ BUZZER_ACTIVE_LOW) ? HIGH : LOW);
+}
+
 void setup() {
     Serial.begin(SERIAL_BAUDRATE);
     Serial2.begin(SERIAL_BAUDRATE, SERIAL_8N1, UART2_RX_PIN, UART2_TX_PIN);
@@ -1339,9 +1343,10 @@ void setup() {
     setMotorPWM(0, 0);
 
     pinMode(LED_PIN, OUTPUT);
-    pinMode(BUZZER_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);
-    digitalWrite(BUZZER_PIN, LOW);
+    setBuzzer(false);
+    pinMode(BUZZER_PIN, OUTPUT);
+    setBuzzer(false);
 
     initLineSensor();
 
@@ -1365,6 +1370,11 @@ void setup() {
     initAMG8833(thermal);
 
     initWiFi();
+
+    // Kêu còi 1 tiếng báo khởi động xong
+    setBuzzer(true);
+    delay(150);
+    setBuzzer(false);
 
     lastControlUs   = micros();
     lastTelMs       = millis();
@@ -1468,7 +1478,7 @@ void loop() {
     // 2. Điều khiển Đèn & Còi
     bool activeAlert = obstacleAlert || manualAlert;
     digitalWrite(LED_PIN, activeAlert ? HIGH : LOW);
-    digitalWrite(BUZZER_PIN, activeAlert ? HIGH : LOW);
+    setBuzzer(activeAlert);
 
     // 3. Vòng lặp PID & Odometry 50 Hz (dùng micros() giảm jitter tính vận tốc & đạo hàm)
     unsigned long nowUs = micros();

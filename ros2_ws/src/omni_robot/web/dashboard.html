@@ -215,6 +215,7 @@
       </div>
     </div>
     <div class="status-row">
+      <a href="/wifi" id="wifiBadge" class="pill" style="text-decoration:none;" title="Cấu hình Wi-Fi Raspberry Pi">📶 Wi-Fi: ...</a>
       <span id="webStatus" class="pill ok">WebServer: Online</span>
       <span id="espLink" class="pill">ESP32: Đang chờ...</span>
       <span id="lidarBadge" class="pill">LiDAR: Tắt</span>
@@ -948,8 +949,28 @@
     }
   }
 
+  async function pollWifi() {
+    try {
+      const r = await fetch('/api/wifi/status');
+      const d = await r.json();
+      const wb = document.getElementById('wifiBadge');
+      if (d.mode === 'connected') {
+        wb.textContent = `📶 Wi-Fi: ${d.ssid || 'LAN'}`;
+        wb.className = 'pill ok';
+      } else if (d.mode === 'hotspot') {
+        wb.textContent = `📡 Hotspot: ${d.hotspot_ssid}`;
+        wb.className = 'pill warn';
+      } else {
+        wb.textContent = '📶 Cấu hình Wi-Fi';
+        wb.className = 'pill bad';
+      }
+    } catch (e) {}
+  }
+
   renderModeUI();
   refreshAlerts();
+  pollWifi();
+  setInterval(pollWifi, 5000);
   let pollTimer = null;
   async function pollLoop() {
     await pollState();
